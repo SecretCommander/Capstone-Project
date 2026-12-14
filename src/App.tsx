@@ -46,8 +46,8 @@ const NAV_ITEMS: Array<{
   },
   {
     id: 'copilot',
-    label: 'AI Copilot & Data',
-    breadcrumb: 'Copilot & Data Historis',
+    label: 'AI & Data',
+    breadcrumb: 'AI & Data Historis',
     icon: BotMessageSquare,
   },
 ];

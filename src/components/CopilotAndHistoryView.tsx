@@ -29,7 +29,7 @@ export const CopilotAndHistoryView: React.FC<CopilotAndHistoryViewProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'model',
-      text: 'Halo! Saya KriyaTrack Copilot. Saya terhubung langsung dengan data Pre-Order aktif, piutang pelunasan, dan seri historis penjualan 24 bulan terakhir. Silakan ajukan pertanyaan tentang strategi produksi, cashflow PO, atau interpretasi model forecasting.',
+      text: 'Halo! Saya Asisten AI KriyaTrack. Saya terhubung langsung dengan data Pre-Order aktif, piutang pelunasan, dan seri historis penjualan 24 bulan terakhir. Silakan ajukan pertanyaan tentang strategi produksi, cashflow PO, atau interpretasi model forecasting.',
     },
   ]);
   const [input, setInput] = useState('');
@@ -68,7 +68,7 @@ export const CopilotAndHistoryView: React.FC<CopilotAndHistoryViewProps> = ({
       });
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.message || 'Gagal menghubungi Copilot AI');
+        throw new Error(json.message || 'Gagal menghubungi layanan AI');
       }
       setMessages([
         ...updated,
@@ -124,14 +124,14 @@ export const CopilotAndHistoryView: React.FC<CopilotAndHistoryViewProps> = ({
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-      {/* Left: AI Business & Forecasting Copilot */}
+      {/* Left: AI Business & Forecasting */}
       <section className="xl:col-span-7 flex flex-col rounded-xl border border-slate-200 bg-white overflow-hidden min-h-[620px]">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <BrainCircuit className="h-4 w-4 text-teal-700" />
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                KriyaTrack AI Business &amp; Forecasting Copilot
+                KriyaTrack AI Business &amp; Forecasting
               </h2>
               <p className="text-xs text-slate-500">
                 Tanya jawab berbasis data PO aktif, piutang pelunasan, dan model

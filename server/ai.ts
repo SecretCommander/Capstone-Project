@@ -425,7 +425,7 @@ export async function chatCopilotWithAi(input: {
   messages: Array<{ role: 'user' | 'model'; text: string }>;
   businessContext: string;
 }): Promise<string> {
-  const systemInstruction = `Kamu adalah KriyaTrack Copilot, asisten AI operasional dan forecasting bisnis untuk usaha kerajinan Pre-Order (PO) Indonesia.
+  const systemInstruction = `Kamu adalah Asisten AI KriyaTrack untuk manajemen operasional dan forecasting bisnis usaha kerajinan Pre-Order (PO) Indonesia.
 Gunakan data aktual KriyaTrack berikut sebagai sumber kebenaran utama saat menjawab pertanyaan pengguna. Jawablah ringkas, terstruktur, berorientasi angka (format Rp), dan dalam Bahasa Indonesia yang jelas.
 
 SNAPSHOT DATA AKTUAL KRIYATRACK:

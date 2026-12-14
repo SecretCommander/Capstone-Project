@@ -490,9 +490,9 @@ async function createServer() {
         data: { reply },
       });
     } catch (err) {
-      console.error('[OpenRouter Copilot Error]', err);
+      console.error('[OpenRouter AI Chat Error]', err);
       const message =
-        err instanceof Error ? err.message : 'Gagal menghubungi KriyaTrack Copilot';
+        err instanceof Error ? err.message : 'Gagal menghubungi layanan AI KriyaTrack';
       const status = message.includes('OPENROUTER_API_KEY') ? 503 : 502;
       return res.status(status).json({
         status: 'error',
