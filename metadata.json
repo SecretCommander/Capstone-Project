@@ -1,0 +1,8 @@
+{
+  "name": "KriyaTrack — Pre-Order & AI Revenue Forecasting",
+  "description": "Platform manajemen Pre-Order (PO) produk kriya dengan integrasi Gemini AI dan model forecasting time-series (Holt-Winters, Seasonal Linear, Weighted MA, Ensemble).",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
