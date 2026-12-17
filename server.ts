@@ -16,6 +16,12 @@ import {
 import { repo } from './server/repo.ts';
 import { isSupabaseConfigured } from './server/config/supabase.js';
 import { requireAuth } from './server/middlewares/authMiddleware.js';
+import {
+  MIN_API_KEY_LENGTH,
+  hasValidApiKey,
+  rateLimit,
+  requireApiKey,
+} from './server/middlewares/security.ts';
 import type { ForecastModelId, OrderStatus } from './server/types.ts';
 import {
   createOrderSchema,
@@ -24,6 +30,9 @@ import {
   predictRevenueSchema,
   updateStatusSchema,
 } from './server/validation.ts';
+
+// Teks bebas dari pelanggan masuk ke prompt LLM: ratakan baris & batasi panjang.
+const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
 
 async function createServer() {
   const app = express();
@@ -35,28 +44,60 @@ async function createServer() {
   app.use(cors(allowedOrigins.length ? { origin: allowedOrigins } : undefined));
   app.use(express.json({ limit: '2mb' }));
 
-  // Auth Supabase bersifat opsional agar UI bawaan (tanpa login) tetap jalan.
-  // Set AUTH_REQUIRED=true di produksi untuk mengunci endpoint LLM berbiaya,
-  // dan seluruh data bisnis (orders, analytics, predictions). /api/v1/health tetap publik.
+  app.disable('x-powered-by');
+
+  // ------------------------------------------------------------------------
+  // Perlindungan akses. Tiga lapis (bisa dipakai bersamaan):
+  //  1. API_KEY       : hanya server Next.js (pembawa header X-API-Key) yang boleh
+  //                     memanggil backend. Model "login di front-end".
+  //  2. AUTH_REQUIRED : wajib Bearer token Supabase (bila suatu saat login Supabase dipakai).
+  //  3. Rate limit    : membatasi penyalahgunaan & biaya LLM.
+  // /api/v1/health tetap publik (hanya status minimal tanpa kunci).
+  // ------------------------------------------------------------------------
+  const apiKey = process.env.API_KEY?.trim() || undefined;
   const authRequired = process.env.AUTH_REQUIRED === 'true';
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  if (apiKey && apiKey.length < MIN_API_KEY_LENGTH) {
+    throw new Error(`API_KEY terlalu pendek (minimal ${MIN_API_KEY_LENGTH} karakter).`);
+  }
   if (authRequired && !isSupabaseConfigured()) {
     throw new Error('AUTH_REQUIRED=true membutuhkan SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY');
   }
-  if (authRequired) {
-    app.use(
-      [
-        '/api/v1/orders',
-        '/api/v1/analytics',
-        '/api/v1/predictions',
-        '/api/v1/ai',
-        '/api/forecast',
-      ],
-      requireAuth
+  if (!apiKey && !authRequired) {
+    if (isProduction && process.env.ALLOW_INSECURE !== 'true') {
+      throw new Error(
+        'Backend produksi tanpa perlindungan ditolak. Set API_KEY (disarankan) atau AUTH_REQUIRED=true. ' +
+          'Hanya untuk uji sementara: ALLOW_INSECURE=true.'
+      );
+    }
+    console.warn(
+      '[PERINGATAN] API_KEY/AUTH_REQUIRED belum diatur: backend terbuka untuk siapa pun yang tahu URL-nya.'
     );
   }
 
+  const PROTECTED = [
+    '/api/v1/orders',
+    '/api/v1/analytics',
+    '/api/v1/predictions',
+    '/api/v1/ai',
+    '/api/forecast',
+  ];
+  const generalLimit = Number(process.env.RATE_LIMIT_PER_MIN) || 120;
+  const aiLimit = Number(process.env.AI_RATE_LIMIT_PER_MIN) || 20;
+
+  // Urutan penting: pembatas laju lebih dulu agar percobaan tebak kunci juga terbatasi.
+  app.use(PROTECTED, rateLimit(generalLimit));
+  app.use(['/api/v1/ai', '/api/forecast/analyze'], rateLimit(aiLimit, 'permintaan AI'));
+  if (apiKey) app.use(PROTECTED, requireApiKey(apiKey));
+  if (authRequired) app.use(PROTECTED, requireAuth);
+
   // 1. Health Check (preserving original contract)
-  app.get('/api/v1/health', (_req, res) => {
+  app.get('/api/v1/health', (req, res) => {
+    // Tanpa kunci yang valid hanya status minimal (tidak membocorkan konfigurasi).
+    if (!hasValidApiKey(req, apiKey)) {
+      return res.json({ status: 'ok', message: 'KriyaTrack API aktif' });
+    }
     return res.json({
       status: 'ok',
       message: 'KriyaTrack API, Forecasting Engine & OpenRouter AI aktif',
@@ -68,6 +109,7 @@ async function createServer() {
         process.env.OPENROUTER_MODEL?.trim() || 'meta/muse-ember-1.1:free',
       supabase_configured: isSupabaseConfigured(),
       auth_required: authRequired,
+      api_key_required: Boolean(apiKey),
       storage: repo.mode, // 'supabase' (persisten) atau 'memory' (demo)
     });
   });
@@ -117,7 +159,12 @@ async function createServer() {
       });
     }
     const { status, search } = filters;
-    const data = await repo.getOrders({ status, search });
+    const data: Array<any> = await repo.getOrders({ status, search });
+    // ?include=history -> sertakan riwayat status tiap pesanan (hindari N+1 di front-end)
+    if (req.query.include === 'history') {
+      const logs = await repo.getStatusLogs(data.map((o) => o.id));
+      for (const o of data) o.status_logs = logs[o.id] ?? [];
+    }
     return res.json({
       status: 'success',
       count: data.length,
@@ -192,6 +239,7 @@ async function createServer() {
       Produksi: 0,
       Pelunasan: 0,
       'Siap Kirim': 0,
+      Selesai: 0,
     };
     for (const o of orders) {
       statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
@@ -241,7 +289,7 @@ async function createServer() {
           total_pipeline_value: totalPipelineValue,
           total_collected: totalDpCollected,
           outstanding_receivables: outstandingReceivables,
-          active_orders_count: orders.filter((o) => o.status !== 'Siap Kirim')
+          active_orders_count: orders.filter((o) => o.status !== 'Selesai')
             .length,
           total_orders_count: orders.length,
           best_model_mape: quickForecast.selected.metrics.mape,
@@ -415,7 +463,7 @@ async function createServer() {
       });
 
       const orders = await repo.getOrders();
-      const activeOrders = orders.filter((o) => o.status !== 'Siap Kirim');
+      const activeOrders = orders.filter((o) => o.status !== 'Selesai');
       const analysis = await analyzeForecastWithAi({
         forecast: selected,
         comparisons,
@@ -459,6 +507,16 @@ async function createServer() {
         message: 'Nama produk dan spesifikasi custom wajib diisi untuk estimasi AI',
       });
     }
+    if (
+      String(product_name).length > 100 ||
+      String(custom_spec).length > 500 ||
+      String(product_category ?? '').length > 100
+    ) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Input estimasi terlalu panjang (produk/kategori maks 100, spesifikasi maks 500 karakter)',
+      });
+    }
 
     try {
       const estimate = await estimateOrderWithAi({
@@ -484,11 +542,28 @@ async function createServer() {
   });
 
   app.post('/api/v1/ai/chat', async (req, res) => {
-    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
-    if (messages.length === 0) {
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    if (rawMessages.length === 0) {
       return res.status(400).json({
         status: 'fail',
         message: 'Pesan percakapan tidak boleh kosong',
+      });
+    }
+    // Batasi ukuran input (biaya & penyalahgunaan): 20 pesan terakhir, tiap pesan maks 2000 karakter.
+    const messages = rawMessages.slice(-20);
+    const invalid = messages.some(
+      (m: any) =>
+        !m ||
+        !['user', 'assistant', 'model'].includes(m.role) ||
+        typeof m.text !== 'string' ||
+        m.text.trim() === '' ||
+        m.text.length > 2000
+    );
+    if (invalid) {
+      return res.status(400).json({
+        status: 'fail',
+        message:
+          'Format pesan tidak valid: tiap pesan butuh role (user/assistant) dan text 1–2000 karakter',
       });
     }
 
@@ -504,12 +579,12 @@ async function createServer() {
 
       const receivablesOrders = orders.filter((o) => o.remaining_amount > 0);
       const businessContext = [
-        `Total PO Aktif: ${orders.filter((o) => o.status !== 'Siap Kirim').length} dari ${orders.length} PO.`,
+        `Total PO Aktif: ${orders.filter((o) => o.status !== 'Selesai').length} dari ${orders.length} PO.`,
         `Total Piutang Pelunasan: Rp${orders.reduce((s, o) => s + o.remaining_amount, 0).toLocaleString('id-ID')}.`,
         `Daftar PO dengan Sisa Tagihan:\n${receivablesOrders
           .map(
             (o) =>
-              `- ${o.order_code} (${o.customer_name}): ${o.product_name} (${o.quantity} unit), Status=${o.status}, Total=Rp${o.total_price.toLocaleString('id-ID')}, Sisa=Rp${o.remaining_amount.toLocaleString('id-ID')}`
+              `- ${o.order_code} (${clean(o.customer_name)}): ${clean(o.product_name)} (${o.quantity} unit), Status=${o.status}, Total=Rp${o.total_price.toLocaleString('id-ID')}, Sisa=Rp${o.remaining_amount.toLocaleString('id-ID')}`
           )
           .join('\n')}`,
         `Ringkasan Forecasting 6 Bulan (${selected.model_name}, MAPE ${selected.metrics.mape}%):\n- Total Prediksi: Rp${selected.summary.total_predicted_revenue.toLocaleString('id-ID')}\n- Rata-rata/bulan: Rp${selected.summary.avg_monthly_revenue.toLocaleString('id-ID')}\n- Bulan Puncak: ${selected.summary.peak_month} (Rp${selected.summary.peak_revenue.toLocaleString('id-ID')})`,
@@ -652,7 +727,7 @@ async function createServer() {
       });
 
       const orders = await repo.getOrders();
-      const activeOrders = orders.filter((o) => o.status !== 'Siap Kirim');
+      const activeOrders = orders.filter((o) => o.status !== 'Selesai');
 
       const analysis = await analyzeRandomForestLabWithAi({
         model_name: forecastPayload.model_name,

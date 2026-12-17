@@ -19,14 +19,18 @@ import type {
  *  - Supabase tidak ada      -> fallback in-memory (mode demo/dev).
  */
 
-export const STATUS_FLOW: OrderStatus[] = ['DP', 'Produksi', 'Pelunasan', 'Siap Kirim'];
+export const STATUS_FLOW: OrderStatus[] = ['DP', 'Produksi', 'Pelunasan', 'Siap Kirim', 'Selesai'];
 
 export interface NewOrderInput {
   customer_name: string;
   contact: string;
   product_name: string;
   product_category?: string | null;
-  custom_spec: string;
+  /** Opsional: bila size/color/notes diisi, spesifikasi disusun dari ketiganya. */
+  custom_spec?: string | null;
+  size?: string | null;
+  color?: string | null;
+  notes?: string | null;
   quantity: number;
   unit_price: number;
   dp_amount: number;
@@ -56,6 +60,7 @@ export interface Repo {
   getOrderById(
     id: string
   ): Promise<{ order: OrderRecord; status_logs: OrderStatusLog[] } | null>;
+  getStatusLogs(orderIds: string[]): Promise<Record<string, OrderStatusLog[]>>;
   createOrder(input: NewOrderInput): Promise<OrderRecord>;
   updateOrderStatus(id: string, input: UpdateStatusInput): Promise<UpdateResult>;
   getHistoricalSales(): Promise<HistoricalSaleRecord[]>;
@@ -73,23 +78,56 @@ export interface Repo {
 // Aturan bisnis bersama (dipakai kedua implementasi agar perilaku identik)
 // ---------------------------------------------------------------------------
 
-/** Kategori produk. Tabel Supabase tidak punya kolom kategori -> diturunkan dari nama produk. */
-const CATEGORY_RULES: Array<{ name: string; keywords: string[] }> = [
-  { name: 'Tas Anyaman', keywords: ['tas', 'anyam', 'rotan', 'pandan', 'tikar'] },
-  { name: 'Batik & Tenun', keywords: ['batik', 'tenun', 'kain', 'songket', 'selendang'] },
-  { name: 'Keramik Gerabah', keywords: ['keramik', 'gerabah', 'guci', 'vas', 'tembikar', 'piring'] },
-  { name: 'Ukiran Kayu', keywords: ['ukir', 'kayu', 'patung', 'relief'] },
-];
-
+/**
+ * Kategori produk mengikuti front-end: kategori = nama produk
+ * (dashboard front-end mengelompokkan omzet per `order.product`).
+ * Tabel Supabase tidak punya kolom kategori, jadi diturunkan dari nama produk.
+ */
 export function categorize(productName: string): string {
-  const n = (productName || '').toLowerCase();
-  for (const rule of CATEGORY_RULES) {
-    if (rule.name.toLowerCase() === n) return rule.name;
-  }
-  for (const rule of CATEGORY_RULES) {
-    if (rule.keywords.some((k) => n.includes(k))) return rule.name;
-  }
-  return 'Lainnya';
+  return (productName || '').trim() || 'Lainnya';
+}
+
+/**
+ * Atribut produk ala front-end disimpan di kolom `custom_spec` dengan format
+ *   "<Size> · <Warna> | <Catatan>"
+ * (padanan `variant = "size · color"` di front-end) dan dibaca kembali oleh parseSpec.
+ */
+export function buildSpec(i: {
+  custom_spec?: string | null;
+  size?: string | null;
+  color?: string | null;
+  notes?: string | null;
+}): string {
+  const size = (i.size ?? '').trim();
+  const color = (i.color ?? '').trim();
+  const notes = (i.notes ?? '').trim();
+  const variant = [size, color].filter(Boolean).join(' · ');
+  if (!variant && !notes) return (i.custom_spec ?? '').trim() || '-';
+  return notes ? `${variant} | ${notes}`.trim() : variant;
+}
+
+export function parseSpec(spec: string): {
+  size: string;
+  color: string;
+  variant: string;
+  notes: string;
+} {
+  const m = (spec || '').match(/^([^|]*?)\s*(?:\|\s*([\s\S]*))?$/);
+  const variant = (m?.[1] ?? '').trim();
+  const notes = (m?.[2] ?? '').trim();
+  const idx = variant.indexOf(' · ');
+  const size = idx >= 0 ? variant.slice(0, idx).trim() : '';
+  const color = idx >= 0 ? variant.slice(idx + 3).trim() : '';
+  return { size, color, variant: variant === '-' ? '' : variant, notes };
+}
+
+/** Menambahkan field turunan (size/color/variant/notes/paid_amount) ke order. */
+function enrich(o: OrderRecord): OrderRecord {
+  return {
+    ...o,
+    ...parseSpec(o.custom_spec),
+    paid_amount: Math.max(0, Number(o.total_price) - Number(o.remaining_amount)),
+  };
 }
 
 const rupiah = (n: number) => `Rp${n.toLocaleString('id-ID')}`;
@@ -113,10 +151,10 @@ function evaluateStatusUpdate(
     };
   }
   const newRemaining = current - input.additional_payment;
-  if (input.status === 'Siap Kirim' && newRemaining > 0) {
+  if ((input.status === 'Siap Kirim' || input.status === 'Selesai') && newRemaining > 0) {
     return {
       statusCode: 400,
-      error: `Status Siap Kirim ditolak karena sisa pembayaran masih ${rupiah(newRemaining)}`,
+      error: `Status ${input.status} ditolak karena sisa pembayaran masih ${rupiah(newRemaining)}`,
     };
   }
   return { newRemaining };
@@ -129,23 +167,39 @@ function evaluateStatusUpdate(
 const memoryRepo: Repo = {
   mode: 'memory',
   async getOrders(filters) {
-    return store.getOrders(filters);
+    return store.getOrders(filters).map(enrich);
   },
   async getOrderById(id) {
-    return store.getOrderById(id);
+    const found = store.getOrderById(id);
+    return found ? { order: enrich(found.order), status_logs: found.status_logs } : null;
+  },
+  async getStatusLogs(orderIds) {
+    const out: Record<string, OrderStatusLog[]> = {};
+    for (const id of orderIds) out[id] = store.getOrderById(id)?.status_logs ?? [];
+    return out;
   },
   async createOrder(input) {
-    return store.createOrder({
-      ...input,
-      product_category: input.product_category || categorize(input.product_name),
-    });
+    return enrich(
+      store.createOrder({
+        customer_name: input.customer_name,
+        contact: input.contact,
+        product_name: input.product_name,
+        product_category: input.product_category || categorize(input.product_name),
+        custom_spec: buildSpec(input),
+        quantity: input.quantity,
+        unit_price: input.unit_price,
+        dp_amount: input.dp_amount,
+        shipping_address: input.shipping_address,
+      })
+    );
   },
   async updateOrderStatus(id, input) {
     const found = store.getOrderById(id);
     if (!found) return { error: 'Pesanan tidak ditemukan', statusCode: 404 };
     const check = evaluateStatusUpdate(found.order, input);
     if ('error' in check) return check;
-    return store.updateOrderStatus(id, input);
+    const res = store.updateOrderStatus(id, input);
+    return res.data ? { data: enrich(res.data) } : res;
   },
   async getHistoricalSales() {
     return store.historicalSales;
@@ -197,7 +251,7 @@ async function hasCategoryColumn(): Promise<boolean> {
 }
 
 function toOrder(row: any): OrderRecord {
-  return {
+  return enrich({
     id: row.id,
     order_code: row.order_code,
     customer_name: row.customer_name,
@@ -214,7 +268,7 @@ function toOrder(row: any): OrderRecord {
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at ?? row.created_at,
-  };
+  });
 }
 
 function toLog(row: any): OrderStatusLog {
@@ -257,6 +311,20 @@ const supabaseRepo: Repo = {
     return { order: toOrder(row), status_logs: (logs || []).map(toLog) };
   },
 
+  async getStatusLogs(orderIds) {
+    const out: Record<string, OrderStatusLog[]> = {};
+    if (orderIds.length === 0) return out;
+    const { data, error } = await db()
+      .from('order_status_logs')
+      .select('*')
+      .in('order_id', orderIds)
+      .order('changed_at', { ascending: true });
+    if (error) throw new Error(`Gagal mengambil riwayat status: ${error.message}`);
+    for (const id of orderIds) out[id] = [];
+    for (const row of data || []) (out[row.order_id] ??= []).push(toLog(row));
+    return out;
+  },
+
   async createOrder(input) {
     const total = input.quantity * input.unit_price;
     const category = input.product_category || categorize(input.product_name);
@@ -270,13 +338,13 @@ const supabaseRepo: Repo = {
         customer_name: input.customer_name,
         contact: input.contact,
         product_name: input.product_name,
-        custom_spec: input.custom_spec,
+        custom_spec: buildSpec(input),
         quantity: input.quantity,
         unit_price: input.unit_price,
         total_price: total,
         dp_amount: input.dp_amount,
         remaining_amount: Math.max(0, total - input.dp_amount),
-        shipping_address: input.shipping_address,
+        shipping_address: input.shipping_address ?? '',
         status: 'DP',
       };
       if (withCategory) payload.product_category = category;

@@ -16,17 +16,15 @@ Format: JSON (`Content-Type: application/json`). Semua teks pesan dalam Bahasa I
 `200` OK · `201` dibuat · `400` input tidak valid / aturan bisnis ditolak · `401` token tidak ada/tidak valid · `403` akun bukan pemilik · `404` tidak ditemukan · `500` error server · `502` layanan LLM gagal · `503` LLM belum dikonfigurasi
 
 ### Autentikasi
-Server berjalan dalam dua mode (cek lewat `GET /api/v1/health` → `auth_required`):
+Backend dilindungi **API key server-ke-server**, bukan login pengguna (login ada di Next.js):
 
-- `auth_required: false` (dev): tidak perlu header apa pun.
-- `auth_required: true` (produksi): **semua endpoint kecuali `/health`** wajib header
-  ```
-  Authorization: Bearer <access_token Supabase>
-  ```
-  Token didapat dari login Supabase Auth di sisi front-end (`supabase.auth.signInWithPassword(...)` → `session.access_token`). Gunakan **anon key** di browser, **jangan** service role key. Respons `401` berarti token hilang/kedaluwarsa → arahkan ke login atau refresh sesi. `403` berarti akun valid tetapi bukan pemilik usaha.
+- Setiap endpoint kecuali `/api/v1/health` wajib header `X-API-Key: <kunci>`. Tanpa/salah kunci → `401`.
+- Kunci hanya boleh ada di **server** Next.js (`BACKEND_API_KEY`). **Browser tidak pernah memanggil backend langsung**; browser memanggil proxy Next.js (`/api/backend/...`) yang menyisipkan kunci. Lihat [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
+- `429` = terlalu banyak permintaan (umum 120/menit/IP, endpoint AI 20/menit/IP); baca header `Retry-After`.
+- Mode alternatif `AUTH_REQUIRED=true` (Bearer token Supabase) tersedia bila kelak memakai Supabase Auth; dapat digabung dengan API key.
 
 ### CORS
-Backend membatasi origin lewat env `FRONTEND_URL` (pisahkan dengan koma). Minta tim backend mengisinya dengan domain front-end Anda, mis. `http://localhost:5173`.
+Karena browser memanggil proxy Next.js (same-origin), CORS backend tidak krusial. `FRONTEND_URL` tetap sebaiknya diisi sebagai lapisan tambahan.
 
 ### Catatan penting
 - **Nominal uang** berupa angka Rupiah (tanpa desimal/format). Format di sisi UI.
@@ -38,7 +36,7 @@ Backend membatasi origin lewat env `FRONTEND_URL` (pisahkan dengan koma). Minta 
 
 ## 2. Health
 
-### `GET /api/v1/health` (publik)
+### `GET /api/v1/health` (publik; detail hanya dengan `X-API-Key` valid)
 ```json
 {
   "status": "ok",
@@ -50,6 +48,8 @@ Backend membatasi origin lewat env `FRONTEND_URL` (pisahkan dengan koma). Minta 
   "storage": "supabase"
 }
 ```
+Tanpa kunci valid respons hanya `{"status":"ok","message":"KriyaTrack API aktif"}`. Field di bawah (+ `api_key_required`) hanya tampil dengan kunci valid.
+
 `storage`: `"supabase"` (data persisten) atau `"memory"` (mode demo, data hilang saat server restart). `ai_configured: false` → semua `/ai/*` akan `503`.
 
 ---
@@ -63,28 +63,36 @@ Backend membatasi origin lewat env `FRONTEND_URL` (pisahkan dengan koma). Minta 
   "order_code": "PO-20261211-OP31",
   "customer_name": "Rina Wijaya",
   "contact": "081234567890",
-  "product_name": "Tas Anyaman Custom",
-  "product_category": "Tas Anyaman",
-  "custom_spec": "Warna navy, inisial RW",
+  "product_name": "Tote Bag Kanvas Sulam",
+  "product_category": "Tote Bag Kanvas Sulam",
+  "custom_spec": "All Size · Natural | Sulam nama RW",
+  "size": "All Size",
+  "color": "Natural",
+  "variant": "All Size · Natural",
+  "notes": "Sulam nama RW",
   "quantity": 10,
   "unit_price": 150000,
   "total_price": 1500000,
   "dp_amount": 500000,
   "remaining_amount": 1000000,
+  "paid_amount": 500000,
   "shipping_address": "Jl. Melati 5, Bandung",
   "status": "DP",
   "created_at": "2026-12-11T08:00:00.000Z",
   "updated_at": "2026-12-11T08:00:00.000Z"
 }
 ```
-`status` mengikuti urutan: `DP` → `Produksi` → `Pelunasan` → `Siap Kirim`.
-`product_category` bisa hasil turunan otomatis dari nama produk jika tidak dikirim saat membuat order.
+`status` mengikuti urutan: `DP` → `Produksi` → `Pelunasan` → `Siap Kirim` → `Selesai`. "Pesanan aktif" = semua status selain `Selesai`.
+`product_category` mengikuti front-end: **kategori = nama produk** (kecuali dikirim eksplisit).
+`size`, `color`, `variant`, `notes` diturunkan dari `custom_spec` yang berformat `"<Size> · <Warna> | <Catatan>"`. Kirim `size`/`color`/`notes` saat membuat order; server yang menyusun `custom_spec`.
+`paid_amount` = `total_price − remaining_amount` = total yang sudah dibayar (padanan `dp` di front-end). `dp_amount` hanyalah DP awal saat order dibuat dan tidak berubah.
 
 ### `GET /api/v1/orders`
 Query opsional:
 | Param | Nilai |
 |---|---|
-| `status` | `Semua` · `DP` · `Produksi` · `Pelunasan` · `Siap Kirim` |
+| `status` | `Semua` · `DP` · `Produksi` · `Pelunasan` · `Siap Kirim` · `Selesai` |
+| `include` | `history` → setiap order membawa `status_logs` (riwayat status), tanpa perlu memanggil detail satu per satu |
 | `search` | maks 50 karakter; hanya huruf, angka, spasi, `.` `-` `_` (selain itu → `400`). Mencari di nama pelanggan, kode PO, nama produk |
 
 Respons: `{ "status":"success", "count": 3, "data": [Order, ...] }` (terbaru dulu).
@@ -107,23 +115,26 @@ Body:
 | `contact` | string | wajib, min 5 |
 | `product_name` | string | wajib, min 2 |
 | `product_category` | string | opsional (kosong → diturunkan dari nama produk) |
-| `custom_spec` | string | wajib, min 2 |
+| `size` | string | opsional, maks 50 |
+| `color` | string | opsional, maks 50 |
+| `notes` | string | opsional, maks 500 |
+| `custom_spec` | string | opsional (kompatibilitas). Dipakai hanya bila `size`/`color`/`notes` kosong |
 | `quantity` | integer | wajib, ≥ 1 |
 | `unit_price` | number | wajib, > 0 |
 | `dp_amount` | number | opsional, ≥ 0, default 0, **tidak boleh > quantity × unit_price** |
-| `shipping_address` | string | wajib, min 5 |
+| `shipping_address` | string | opsional (boleh kosong), maks 500 |
 
 `201` → `data` = `Order` (status awal `DP`). `400` → `errors: string[]` berisi semua pelanggaran (tampilkan per field).
 
 ### `PATCH /api/v1/orders/:id/status`
 Body: `{ "status": "Produksi", "additional_payment": 0, "note": "opsional" }`
 
-- `status` wajib salah satu dari empat status.
+- `status` wajib salah satu dari lima status (`DP`, `Produksi`, `Pelunasan`, `Siap Kirim`, `Selesai`).
 - `additional_payment` opsional ≥ 0 (default 0): pembayaran yang diterima saat perubahan ini; mengurangi `remaining_amount`.
 - **Aturan yang ditolak dengan `400`** (tampilkan `message` apa adanya):
   - status mundur (mis. `Produksi` → `DP`),
   - `additional_payment` melebihi `remaining_amount`,
-  - ke `Siap Kirim` selama `remaining_amount` masih > 0.
+  - ke `Siap Kirim` atau `Selesai` selama `remaining_amount` masih > 0.
 - Boleh tetap di status yang sama (untuk mencatat pembayaran).
 
 `200` → `data` = `Order` terbaru. `404` jika order tidak ada.
@@ -141,8 +152,8 @@ Body: `{ "status": "Produksi", "additional_payment": 0, "note": "opsional" }`
     "outstanding_receivables": 0, "active_orders_count": 0, "total_orders_count": 0,
     "best_model_mape": 0, "best_model_name": "..."
   },
-  "status_counts": { "DP": 0, "Produksi": 0, "Pelunasan": 0, "Siap Kirim": 0 },
-  "categories": ["Tas Anyaman", "..."],
+  "status_counts": { "DP": 0, "Produksi": 0, "Pelunasan": 0, "Siap Kirim": 0, "Selesai": 0 },
+  "categories": ["Blouse Linen Sage", "..."],   // = nama produk
   "category_breakdown": [
     { "category": "...", "total_revenue": 0, "total_orders": 0, "avg_order_value": 0, "momentum_pct": 0 }
   ],
@@ -210,7 +221,7 @@ Body (semua opsional):
 Semua `503` bila `ai_configured: false`, dan `502` bila penyedia LLM gagal. Tampilkan `message`.
 
 ### `POST /api/v1/ai/chat`
-Body: `{ "messages": [ { "role": "user" | "model", "text": "..." } ] }` — kirim **seluruh riwayat** percakapan tiap request (server stateless). Perhatikan: field isinya `text` dan peran asisten bernama `model`, bukan `assistant`/`content`. `messages` kosong → `400`.
+Body: `{ "messages": [ { "role": "user" | "assistant", "text": "..." } ] }` — kirim **seluruh riwayat** percakapan tiap request (server stateless). Field isinya `text` (bukan `content`). Peran asisten boleh `assistant` atau `model` (keduanya diterima). `messages` kosong → `400`.
 Respons: `{ "data": { "reply": "..." } }`. Jawaban berbasis data order, piutang, dan forecast terkini.
 
 ### `POST /api/v1/ai/estimate-order`
@@ -256,8 +267,8 @@ Menyimpan satu hasil prediksi. Body: `horizon_months` (3/6/9/12), `what_if_pct`,
 ---
 
 ## 8. Checklist integrasi
-1. Panggil `/api/v1/health` saat start: baca `auth_required` dan `ai_configured` untuk menentukan perilaku UI.
-2. Bila `auth_required`, login Supabase lalu kirim `Authorization: Bearer` di setiap request; tangani `401` dengan logout/refresh.
+1. Panggil backend **hanya dari server Next.js** (proxy) dengan `X-API-Key`; jangan dari browser.
+2. Tangani `401` (kunci/sesi) dan `429` (baca `Retry-After`) dengan pesan yang jelas.
 3. Tampilkan `errors[]` dari `400` per baris, dan `message` dari `fail`/`error` apa adanya.
 4. Beri state loading/timeout panjang pada endpoint `/ai/*` dan `/api/forecast/analyze`.
-5. Untuk `ai/chat`, kirim seluruh riwayat dengan format `{ role: "user"|"model", text }`.
+5. Untuk `ai/chat`, kirim seluruh riwayat dengan format `{ role: "user"|"assistant", text }`.

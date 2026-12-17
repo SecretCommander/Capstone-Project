@@ -30,6 +30,8 @@ Cek: `GET /api/v1/health` → `storage: "supabase"`.
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Data persisten (kosong = mode memory/demo) |
 | `FRONTEND_URL` | Origin front-end yang diizinkan CORS (pisahkan koma) |
-| `AUTH_REQUIRED` | `true` = wajib Bearer token Supabase |
+| `API_KEY` | Kunci server-ke-server (header `X-API-Key`), min 24 karakter. **Wajib di produksi** — tanpa ini (dan tanpa `AUTH_REQUIRED`) server menolak start |
+| `AUTH_REQUIRED` | `true` = wajib Bearer token Supabase (alternatif/tambahan) |
+| `RATE_LIMIT_PER_MIN`, `AI_RATE_LIMIT_PER_MIN` | Batas permintaan umum / endpoint AI per IP (default 120 / 20) |
 | `OWNER_EMAIL` | Batasi akses ke satu akun pemilik |
 | `OPENROUTER_API_KEY` | Mengaktifkan fitur LLM |

@@ -14,10 +14,12 @@ export const createOrderSchema = Joi.object({
     'any.required': 'Nama produk wajib diisi',
   }),
   product_category: Joi.string().trim().allow('', null).default(null), // null -> diturunkan dari nama produk
-  custom_spec: Joi.string().trim().min(2).required().messages({
-    'string.empty': 'Spesifikasi custom wajib diisi',
-    'any.required': 'Spesifikasi custom wajib diisi',
-  }),
+  // Atribut produk ala front-end (Size, Varian Warna, Catatan). `custom_spec` tetap
+  // diterima untuk kompatibilitas; bila kosong disusun dari size/color/notes.
+  custom_spec: Joi.string().trim().allow('', null).default(''),
+  size: Joi.string().trim().max(50).allow('', null).default(''),
+  color: Joi.string().trim().max(50).allow('', null).default(''),
+  notes: Joi.string().trim().max(500).allow('', null).default(''),
   quantity: Joi.number().integer().min(1).required().messages({
     'number.min': 'Kuantitas minimal 1',
     'any.required': 'Kuantitas wajib diisi',
@@ -29,19 +31,17 @@ export const createOrderSchema = Joi.object({
   dp_amount: Joi.number().min(0).default(0).messages({
     'number.min': 'Nominal DP tidak boleh negatif',
   }),
-  shipping_address: Joi.string().trim().min(5).required().messages({
-    'string.empty': 'Alamat pengiriman wajib diisi',
-    'any.required': 'Alamat pengiriman wajib diisi',
-  }),
+  // Front-end mengisi alamat dari kolom catatan, sehingga boleh kosong.
+  shipping_address: Joi.string().trim().max(500).allow('', null).default(''),
 });
 
 export const updateStatusSchema = Joi.object({
   status: Joi.string()
-    .valid('DP', 'Produksi', 'Pelunasan', 'Siap Kirim')
+    .valid('DP', 'Produksi', 'Pelunasan', 'Siap Kirim', 'Selesai')
     .required()
     .messages({
       'any.only':
-        'Status harus salah satu dari: DP, Produksi, Pelunasan, Siap Kirim',
+        'Status harus salah satu dari: DP, Produksi, Pelunasan, Siap Kirim, Selesai',
       'any.required': 'Status baru wajib diisi',
     }),
   additional_payment: Joi.number().min(0).default(0),
@@ -75,7 +75,7 @@ export const historicalSaleSchema = Joi.object({
 // Status 'Semua' dipakai UI sebagai "tanpa filter".
 export const getOrdersQuerySchema = Joi.object({
   status: Joi.string()
-    .valid('Semua', 'DP', 'Produksi', 'Pelunasan', 'Siap Kirim')
+    .valid('Semua', 'DP', 'Produksi', 'Pelunasan', 'Siap Kirim', 'Selesai')
     .messages({ 'any.only': 'Filter status tidak valid' }),
   // Hanya karakter aman: dipakai dalam filter query Supabase.
   search: Joi.string()

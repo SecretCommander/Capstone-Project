@@ -1,4 +1,4 @@
-export type OrderStatus = 'DP' | 'Produksi' | 'Pelunasan' | 'Siap Kirim';
+export type OrderStatus = 'DP' | 'Produksi' | 'Pelunasan' | 'Siap Kirim' | 'Selesai';
 
 export interface OrderRecord {
   id: string;
@@ -8,11 +8,18 @@ export interface OrderRecord {
   product_name: string;
   product_category?: string;
   custom_spec: string;
+  /** Diturunkan dari custom_spec (format "Size · Warna | Catatan"). */
+  size?: string;
+  color?: string;
+  variant?: string;
+  notes?: string;
   quantity: number;
   unit_price: number;
   total_price: number;
   dp_amount: number;
   remaining_amount: number;
+  /** Total yang sudah dibayar = total_price - remaining_amount (padanan `dp` di front-end). */
+  paid_amount?: number;
   shipping_address: string;
   status: OrderStatus;
   created_at: string;
