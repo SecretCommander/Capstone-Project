@@ -57,6 +57,9 @@ async function createServer() {
   const apiKey = process.env.API_KEY?.trim() || undefined;
   const authRequired = process.env.AUTH_REQUIRED === 'true';
   const isProduction = process.env.NODE_ENV === 'production';
+  // Di balik proxy (Railway/Render/Vercel) IP klien ada di X-Forwarded-For. Tanpa ini
+  // rate limiter menganggap semua permintaan berasal dari satu IP (IP proxy).
+  app.set('trust proxy', Number(process.env.TRUST_PROXY ?? (isProduction ? 1 : 0)));
 
   if (apiKey && apiKey.length < MIN_API_KEY_LENGTH) {
     throw new Error(`API_KEY terlalu pendek (minimal ${MIN_API_KEY_LENGTH} karakter).`);

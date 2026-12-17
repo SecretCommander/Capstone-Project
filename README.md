@@ -2,6 +2,7 @@
 
 Backend murni (Express + Supabase + forecasting + LLM OpenRouter). **Tidak menyajikan front-end.**
 Kontrak API untuk tim front-end: [docs/API.md](docs/API.md).
+Integrasi Next.js: [docs/FRONTEND_INTEGRATION.md](docs/FRONTEND_INTEGRATION.md) · Deploy: [docs/DEPLOY_RAILWAY.md](docs/DEPLOY_RAILWAY.md).
 
 ## Struktur
 ```
