@@ -1,8 +1,9 @@
-const supabase = require('../config/supabase');
+import { getSupabase } from '../config/supabase.js';
 
 // Verifikasi token Supabase. Jika OWNER_EMAIL diisi, hanya akun pemilik
 // UMKM tersebut yang boleh mengakses API (cocok untuk UMKM satu pengelola).
-const requireAuth = async (req, res, next) => {
+export const requireAuth = async (req, res, next) => {
+  const supabase = getSupabase();
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -33,5 +34,3 @@ const requireAuth = async (req, res, next) => {
   req.user = data.user;
   return next();
 };
-
-module.exports = { requireAuth };

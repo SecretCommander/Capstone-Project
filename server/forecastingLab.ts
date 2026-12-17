@@ -4,7 +4,7 @@ import {
   generateFutureCalendarFeatures,
   getRandomForestTrees,
   predictRandomForest,
-} from '../src/lib/rfModel.ts';
+} from './rfModel.ts';
 
 export interface FlMonthlyActual {
   id?: string;

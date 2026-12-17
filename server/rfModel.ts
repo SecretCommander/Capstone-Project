@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 export interface RfDecisionTree {
   children_left: number[];
@@ -19,9 +20,11 @@ export interface FutureCalendarFeature {
   month_cos: number;
 }
 
-const TREES_PATH = path.resolve(
-  process.cwd(),
-  'src/data/rf_chiessewby_trees.json'
+// Relatif terhadap file ini (bukan process.cwd()) agar tidak bergantung folder asal server dijalankan.
+const TREES_PATH = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'data',
+  'rf_chiessewby_trees.json'
 );
 
 let cachedTrees: RfDecisionTree[] | null = null;

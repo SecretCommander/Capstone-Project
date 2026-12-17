@@ -13,7 +13,7 @@ export const createOrderSchema = Joi.object({
     'string.empty': 'Nama produk wajib diisi',
     'any.required': 'Nama produk wajib diisi',
   }),
-  product_category: Joi.string().trim().allow('', null).default('Tas Anyaman'),
+  product_category: Joi.string().trim().allow('', null).default(null), // null -> diturunkan dari nama produk
   custom_spec: Joi.string().trim().min(2).required().messages({
     'string.empty': 'Spesifikasi custom wajib diisi',
     'any.required': 'Spesifikasi custom wajib diisi',
@@ -69,5 +69,22 @@ export const historicalSaleSchema = Joi.object({
     }),
   product_category: Joi.string().trim().min(2).required(),
   revenue: Joi.number().min(0).required(),
-  order_count: Joi.number().integer().min(1).required(),
+  order_count: Joi.number().integer().min(1).max(1000).required(),
+});
+
+// Status 'Semua' dipakai UI sebagai "tanpa filter".
+export const getOrdersQuerySchema = Joi.object({
+  status: Joi.string()
+    .valid('Semua', 'DP', 'Produksi', 'Pelunasan', 'Siap Kirim')
+    .messages({ 'any.only': 'Filter status tidak valid' }),
+  // Hanya karakter aman: dipakai dalam filter query Supabase.
+  search: Joi.string()
+    .trim()
+    .max(50)
+    .pattern(/^[\p{L}\p{N} .\-_]*$/u)
+    .allow('')
+    .messages({
+      'string.pattern.base': 'Kata kunci pencarian mengandung karakter yang tidak diizinkan',
+      'string.max': 'Kata kunci pencarian maksimal 50 karakter',
+    }),
 });

@@ -1,9 +1,6 @@
 import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import {
   analyzeForecastWithAi,
   analyzeRandomForestLabWithAi,
@@ -16,22 +13,47 @@ import {
   runForecastLabPrediction,
   saveForecastRunToDb,
 } from './server/forecastingLab.ts';
-import { store } from './server/store.ts';
+import { repo } from './server/repo.ts';
+import { isSupabaseConfigured } from './server/config/supabase.js';
+import { requireAuth } from './server/middlewares/authMiddleware.js';
 import type { ForecastModelId, OrderStatus } from './server/types.ts';
 import {
   createOrderSchema,
+  getOrdersQuerySchema,
   historicalSaleSchema,
   predictRevenueSchema,
   updateStatusSchema,
 } from './server/validation.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 async function createServer() {
   const app = express();
-  app.use(cors());
+  // CORS: batasi lewat FRONTEND_URL (pisahkan dengan koma). Kosong = terbuka (dev).
+  const allowedOrigins = (process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  app.use(cors(allowedOrigins.length ? { origin: allowedOrigins } : undefined));
   app.use(express.json({ limit: '2mb' }));
+
+  // Auth Supabase bersifat opsional agar UI bawaan (tanpa login) tetap jalan.
+  // Set AUTH_REQUIRED=true di produksi untuk mengunci endpoint LLM berbiaya,
+  // dan seluruh data bisnis (orders, analytics, predictions). /api/v1/health tetap publik.
+  const authRequired = process.env.AUTH_REQUIRED === 'true';
+  if (authRequired && !isSupabaseConfigured()) {
+    throw new Error('AUTH_REQUIRED=true membutuhkan SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY');
+  }
+  if (authRequired) {
+    app.use(
+      [
+        '/api/v1/orders',
+        '/api/v1/analytics',
+        '/api/v1/predictions',
+        '/api/v1/ai',
+        '/api/forecast',
+      ],
+      requireAuth
+    );
+  }
 
   // 1. Health Check (preserving original contract)
   app.get('/api/v1/health', (_req, res) => {
@@ -44,11 +66,14 @@ async function createServer() {
       ),
       ai_model:
         process.env.OPENROUTER_MODEL?.trim() || 'meta/muse-ember-1.1:free',
+      supabase_configured: isSupabaseConfigured(),
+      auth_required: authRequired,
+      storage: repo.mode, // 'supabase' (persisten) atau 'memory' (demo)
     });
   });
 
   // 2. Orders CRUD & Status Flow (preserving original KriyaTrack business rules)
-  app.post('/api/v1/orders', (req, res) => {
+  app.post('/api/v1/orders', async (req, res) => {
     const { error, value } = createOrderSchema.validate(req.body, {
       abortEarly: false,
     });
@@ -68,7 +93,7 @@ async function createServer() {
       });
     }
 
-    const order = store.createOrder(value);
+    const order = await repo.createOrder(value);
     return res.status(201).json({
       status: 'success',
       message: 'Pesanan PO berhasil dibuat',
@@ -76,12 +101,23 @@ async function createServer() {
     });
   });
 
-  app.get('/api/v1/orders', (req, res) => {
-    const status =
-      typeof req.query.status === 'string' ? req.query.status : undefined;
-    const search =
-      typeof req.query.search === 'string' ? req.query.search : undefined;
-    const data = store.getOrders({ status, search });
+  app.get('/api/v1/orders', async (req, res) => {
+    const { error: queryError, value: filters } = getOrdersQuerySchema.validate(
+      {
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      },
+      { abortEarly: false }
+    );
+    if (queryError) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Parameter pencarian tidak valid',
+        errors: queryError.details.map((d) => d.message),
+      });
+    }
+    const { status, search } = filters;
+    const data = await repo.getOrders({ status, search });
     return res.json({
       status: 'success',
       count: data.length,
@@ -89,8 +125,8 @@ async function createServer() {
     });
   });
 
-  app.get('/api/v1/orders/:id', (req, res) => {
-    const found = store.getOrderById(req.params.id);
+  app.get('/api/v1/orders/:id', async (req, res) => {
+    const found = await repo.getOrderById(req.params.id);
     if (!found) {
       return res.status(404).json({
         status: 'fail',
@@ -106,7 +142,7 @@ async function createServer() {
     });
   });
 
-  app.patch('/api/v1/orders/:id/status', (req, res) => {
+  app.patch('/api/v1/orders/:id/status', async (req, res) => {
     const { error, value } = updateStatusSchema.validate(req.body, {
       abortEarly: false,
     });
@@ -118,7 +154,7 @@ async function createServer() {
       });
     }
 
-    const result = store.updateOrderStatus(req.params.id, {
+    const result = await repo.updateOrderStatus(req.params.id, {
       status: value.status as OrderStatus,
       additional_payment: value.additional_payment,
       note: value.note,
@@ -139,8 +175,8 @@ async function createServer() {
   });
 
   // 3. Analytics & Historical Sales
-  app.get('/api/v1/analytics/overview', (_req, res) => {
-    const orders = store.getOrders();
+  app.get('/api/v1/analytics/overview', async (_req, res) => {
+    const orders = await repo.getOrders();
     const totalPipelineValue = orders.reduce((s, o) => s + o.total_price, 0);
     const totalDpCollected = orders.reduce(
       (s, o) => s + (o.total_price - o.remaining_amount),
@@ -161,11 +197,12 @@ async function createServer() {
       statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
     }
 
+    const historicalSales = await repo.getHistoricalSales();
     const categories = Array.from(
-      new Set(store.historicalSales.map((h) => h.product_category))
+      new Set(historicalSales.map((h) => h.product_category))
     );
     const categoryBreakdown = categories.map((cat) => {
-      const rows = store.historicalSales.filter(
+      const rows = historicalSales.filter(
         (h) => h.product_category === cat
       );
       const rev = rows.reduce((s, r) => s + r.revenue, 0);
@@ -183,14 +220,14 @@ async function createServer() {
       };
     });
 
-    const monthlyTotals = aggregateHistoricalSeries(store.historicalSales, null);
+    const monthlyTotals = aggregateHistoricalSeries(historicalSales, null);
     const totalHistoricalRevenue = monthlyTotals.reduce(
       (s, m) => s + m.revenue,
       0
     );
 
     const quickForecast = generateForecast({
-      records: store.historicalSales,
+      records: historicalSales,
       productCategory: null,
       horizonMonths: 6,
       modelType: 'ensemble',
@@ -219,15 +256,16 @@ async function createServer() {
     });
   });
 
-  app.get('/api/v1/analytics/historical-sales', (req, res) => {
+  app.get('/api/v1/analytics/historical-sales', async (req, res) => {
     const category =
       typeof req.query.product_category === 'string'
         ? req.query.product_category
         : undefined;
+    const historicalSales = await repo.getHistoricalSales();
     const rows =
       category && category !== 'Semua'
-        ? store.historicalSales.filter((h) => h.product_category === category)
-        : store.historicalSales;
+        ? historicalSales.filter((h) => h.product_category === category)
+        : historicalSales;
     const sorted = [...rows].sort((a, b) => b.period.localeCompare(a.period));
     return res.json({
       status: 'success',
@@ -236,7 +274,7 @@ async function createServer() {
     });
   });
 
-  app.post('/api/v1/analytics/historical-sales', (req, res) => {
+  app.post('/api/v1/analytics/historical-sales', async (req, res) => {
     const { error, value } = historicalSaleSchema.validate(req.body, {
       abortEarly: false,
     });
@@ -247,7 +285,7 @@ async function createServer() {
         errors: error.details.map((d) => d.message),
       });
     }
-    const created = store.addHistoricalSale(value);
+    const created = await repo.addHistoricalSale(value);
     return res.status(201).json({
       status: 'success',
       message: 'Data penjualan historis berhasil disimpan',
@@ -256,7 +294,7 @@ async function createServer() {
   });
 
   // 4. Forecasting Endpoints (compatible with original contract + extended model comparison)
-  app.post('/api/v1/predictions/compare', (req, res) => {
+  app.post('/api/v1/predictions/compare', async (req, res) => {
     const { error, value } = predictRevenueSchema.validate(req.body, {
       abortEarly: false,
     });
@@ -268,9 +306,10 @@ async function createServer() {
       });
     }
 
+    const historicalSales = await repo.getHistoricalSales();
     try {
       const result = generateForecast({
-        records: store.historicalSales,
+        records: historicalSales,
         productCategory: value.product_category || null,
         horizonMonths: value.horizon_months,
         modelType: value.model_type as ForecastModelId,
@@ -301,21 +340,22 @@ async function createServer() {
       });
     }
 
+    const historicalSales = await repo.getHistoricalSales();
     const category = value.product_category || null;
     const filteredHistory = category
-      ? store.historicalSales.filter((h) => h.product_category === category)
-      : store.historicalSales;
+      ? historicalSales.filter((h) => h.product_category === category)
+      : historicalSales;
 
     try {
       const { selected, comparisons } = generateForecast({
-        records: store.historicalSales,
+        records: historicalSales,
         productCategory: category,
         horizonMonths: value.horizon_months,
         modelType: value.model_type as ForecastModelId,
         scenarioUpliftPct: value.scenario_uplift_pct,
       });
 
-      const savedLog = store.savePredictionLog({
+      const savedLog = await repo.savePredictionLog({
         horizon_months: value.horizon_months,
         product_category: category,
         model_type: selected.model_id,
@@ -344,8 +384,8 @@ async function createServer() {
     }
   });
 
-  app.get('/api/v1/predictions/history', (_req, res) => {
-    const data = store.predictionLogs.slice(0, 20);
+  app.get('/api/v1/predictions/history', async (_req, res) => {
+    const data = await repo.listPredictionLogs(20);
     return res.json({
       status: 'success',
       count: data.length,
@@ -365,15 +405,16 @@ async function createServer() {
       const modelType = (req.body?.model_type || 'ensemble') as ForecastModelId;
       const scenarioUpliftPct = Number(req.body?.scenario_uplift_pct) || 0;
 
+      const historicalSales = await repo.getHistoricalSales();
       const { selected, comparisons } = generateForecast({
-        records: store.historicalSales,
+        records: historicalSales,
         productCategory,
         horizonMonths,
         modelType,
         scenarioUpliftPct,
       });
 
-      const orders = store.getOrders();
+      const orders = await repo.getOrders();
       const activeOrders = orders.filter((o) => o.status !== 'Siap Kirim');
       const analysis = await analyzeForecastWithAi({
         forecast: selected,
@@ -452,9 +493,10 @@ async function createServer() {
     }
 
     try {
-      const orders = store.getOrders();
+      const orders = await repo.getOrders();
+      const historicalSales = await repo.getHistoricalSales();
       const { selected, comparisons } = generateForecast({
-        records: store.historicalSales,
+        records: historicalSales,
         productCategory: null,
         horizonMonths: 6,
         modelType: 'ensemble',
@@ -609,7 +651,7 @@ async function createServer() {
         what_if_pct: whatIfPct,
       });
 
-      const orders = store.getOrders();
+      const orders = await repo.getOrders();
       const activeOrders = orders.filter((o) => o.status !== 'Siap Kirim');
 
       const analysis = await analyzeRandomForestLabWithAi({
@@ -651,34 +693,50 @@ async function createServer() {
     }
   });
 
-  // Fallback for unknown API routes
-  app.use('/api', (_req, res) => {
+  // JSON body rusak -> 400 (bukan 500)
+  app.use(
+    (
+      err: any,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err?.type === 'entity.parse.failed') {
+        return res.status(400).json({ status: 'fail', message: 'Format JSON tidak valid' });
+      }
+      return next(err);
+    }
+  );
+
+  // Error handler terpusat (Express 5 meneruskan error handler async ke sini).
+  // Detail error internal hanya di log server, tidak dikirim ke klien.
+  app.use(
+    (
+      err: any,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('[server error]', err);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Terjadi kesalahan internal pada server',
+      });
+    }
+  );
+
+  // Backend murni API: semua rute yang tidak dikenal -> 404 JSON.
+  // Front-end dihosting terpisah (lihat folder frontend/ dan docs/API.md).
+  app.use((_req, res) => {
     return res.status(404).json({
       status: 'fail',
       message: 'Endpoint tidak ditemukan',
     });
   });
 
-  // Vite dev middleware or production static assets
-  const isProd = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(__dirname, 'dist');
-  if (!isProd || !fs.existsSync(distDir)) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`KriyaTrack server running on http://0.0.0.0:${PORT}`);
+    console.log(`KriyaTrack API running on http://0.0.0.0:${PORT}`);
   });
 }
 
