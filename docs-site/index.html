@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dokumentasi KriyaTrack API</title>
+<meta name="description" content="Dokumentasi API backend KriyaTrack: kontrak endpoint, integrasi front-end Next.js, dan panduan deploy Railway.">
+<style>
+  /* Rencana: tinta biru-baja di atas kertas dingin; aksen teal. Sidebar tetap + isi 760px. */
+  :root {
+    --bg: #f6f8fa;
+    --panel: #ffffff;
+    --ink: #17212b;
+    --muted: #5b6b7b;
+    --line: #dde3ea;
+    --accent: #0f766e;
+    --accent-soft: #e2f3f1;
+    --code-bg: #eef2f6;
+    --warn-bg: #fff6e0;
+    --warn-line: #e9c46a;
+    --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0e141b; --panel: #151d26; --ink: #e6edf3; --muted: #93a4b5; --line: #26323f;
+      --accent: #4fd1c5; --accent-soft: #123532; --code-bg: #1b2530;
+      --warn-bg: #2a2412; --warn-line: #8a6d1f; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e141b; --panel: #151d26; --ink: #e6edf3; --muted: #93a4b5; --line: #26323f;
+    --accent: #4fd1c5; --accent-soft: #123532; --code-bg: #1b2530;
+    --warn-bg: #2a2412; --warn-line: #8a6d1f; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 var(--font-body); }
+  a { color: var(--accent); }
+  .layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 100vh; }
+  aside {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 24px 18px; border-right: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { font-weight: 700; font-size: 17px; letter-spacing: .2px; margin: 0 0 2px; }
+  .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 13px; }
+  nav.docs { margin: 20px 0 8px; display: flex; flex-direction: column; gap: 4px; }
+  nav.docs a {
+    text-decoration: none; color: var(--ink); padding: 8px 10px; border-radius: 6px; font-size: 15px;
+    border-left: 3px solid transparent;
+  }
+  nav.docs a:hover { background: var(--accent-soft); }
+  nav.docs a[aria-current="page"] { background: var(--accent-soft); border-left-color: var(--accent); font-weight: 600; }
+  .toc-title { margin: 22px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  #toc { display: flex; flex-direction: column; gap: 2px; }
+  #toc a { text-decoration: none; color: var(--muted); font-size: 13.5px; padding: 3px 8px; border-radius: 4px; line-height: 1.4; }
+  #toc a.sub { padding-left: 20px; }
+  #toc a:hover { color: var(--ink); background: var(--code-bg); }
+  .tools { margin-top: 20px; }
+  button.theme {
+    font: inherit; font-size: 13px; color: var(--muted); background: transparent; border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  }
+  button.theme:hover { color: var(--ink); }
+  main { padding: 36px clamp(16px, 4vw, 56px) 96px; }
+  article { max-width: 780px; }
+  article h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .6em; text-wrap: balance; }
+  article h2 { font-size: 1.45rem; margin: 2.2em 0 .6em; padding-top: .4em; border-top: 1px solid var(--line); text-wrap: balance; }
+  article h3 { font-size: 1.12rem; margin: 1.8em 0 .5em; }
+  article h4 { font-size: 1rem; margin: 1.4em 0 .4em; }
+  article p, article li { max-width: 68ch; }
+  article code {
+    font: .88em var(--font-mono); background: var(--code-bg); padding: .12em .38em; border-radius: 4px;
+  }
+  pre {
+    position: relative; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+    padding: 14px 16px; overflow-x: auto; line-height: 1.5; margin: 1em 0;
+  }
+  pre code { background: none; padding: 0; font-size: 13.5px; white-space: pre; }
+  .copy {
+    position: absolute; top: 8px; right: 8px; font: 12px var(--font-body); color: var(--muted);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; cursor: pointer;
+  }
+  .copy:hover { color: var(--ink); }
+  .table-wrap { overflow-x: auto; margin: 1em 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  blockquote {
+    margin: 1.2em 0; padding: 10px 16px; background: var(--warn-bg); border-left: 4px solid var(--warn-line);
+    border-radius: 0 8px 8px 0;
+  }
+  blockquote p { margin: .3em 0; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+  .state { color: var(--muted); padding: 40px 0; }
+  .err { color: #b3261e; }
+  footer.doc-foot { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13.5px; }
+  .topbar { display: none; }
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 16px; }
+    #toc, .toc-title { display: none; }
+    nav.docs { flex-direction: row; flex-wrap: wrap; margin: 12px 0 0; }
+    .tools { margin-top: 12px; }
+    main { padding: 24px 16px 72px; }
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <p class="brand">KriyaTrack API<small>Dokumentasi untuk tim front-end</small></p>
+    <nav class="docs" id="docnav" aria-label="Dokumen"></nav>
+    <p class="toc-title">Di halaman ini</p>
+    <div id="toc"></div>
+    <div class="tools"><button class="theme" id="themeBtn" type="button">Ganti tema</button></div>
+  </aside>
+  <main>
+    <article id="content" aria-live="polite"><p class="state">Memuat dokumen…</p></article>
+    <footer class="doc-foot">Sumber: folder <code>docs/</code> di repositori. Halaman ini diperbarui otomatis setiap kali dokumen berubah.</footer>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script>
+(function () {
+  var DOCS = [
+    { id: 'api', title: 'Kontrak API', file: 'content/API.md' },
+    { id: 'integrasi', title: 'Integrasi Next.js', file: 'content/FRONTEND_INTEGRATION.md' },
+    { id: 'deploy', title: 'Deploy Railway', file: 'content/DEPLOY_RAILWAY.md' }
+  ];
+  var BY_FILE = { 'API.md': 'api', 'FRONTEND_INTEGRATION.md': 'integrasi', 'DEPLOY_RAILWAY.md': 'deploy' };
+
+  var navEl = document.getElementById('docnav');
+  var contentEl = document.getElementById('content');
+  var tocEl = document.getElementById('toc');
+  var cache = {};
+
+  function routeId() {
+    var h = (location.hash || '').replace(/^#/, '');
+    for (var i = 0; i < DOCS.length; i++) if (DOCS[i].id === h) return h;
+    return DOCS[0].id;
+  }
+
+  function renderNav(current) {
+    navEl.innerHTML = '';
+    DOCS.forEach(function (d) {
+      var a = document.createElement('a');
+      a.href = '#' + d.id;
+      a.textContent = d.title;
+      if (d.id === current) a.setAttribute('aria-current', 'page');
+      navEl.appendChild(a);
+    });
+  }
+
+  function slug(text, used) {
+    var s = text.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^a-z0-9\u00c0-\u024f]+/g, '-').replace(/^-+|-+$/g, '') || 'bagian';
+    var base = s, n = 2;
+    while (used[s]) s = base + '-' + n++;
+    used[s] = true;
+    return s;
+  }
+
+  function enhance(docId) {
+    // Tautan antar-dokumen (xxx.md) -> rute di halaman ini.
+    contentEl.querySelectorAll('a[href]').forEach(function (a) {
+      var href = a.getAttribute('href') || '';
+      var m = href.match(/([A-Z_]+\.md)(#.*)?$/);
+      if (m && BY_FILE[m[1]]) a.setAttribute('href', '#' + BY_FILE[m[1]]);
+      else if (/^https?:/.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+    });
+
+    // Tabel: bungkus agar bisa digulir di layar sempit.
+    contentEl.querySelectorAll('table').forEach(function (t) {
+      var w = document.createElement('div');
+      w.className = 'table-wrap';
+      t.parentNode.insertBefore(w, t);
+      w.appendChild(t);
+    });
+
+    // Tombol salin pada blok kode.
+    contentEl.querySelectorAll('pre').forEach(function (pre) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'copy'; b.textContent = 'Salin';
+      b.addEventListener('click', function () {
+        var text = pre.querySelector('code') ? pre.querySelector('code').innerText : pre.innerText;
+        var done = function () { b.textContent = 'Tersalin'; setTimeout(function () { b.textContent = 'Salin'; }, 1500); };
+        try { navigator.clipboard.writeText(text).then(done, function () { b.textContent = 'Gagal'; }); }
+        catch (e) { b.textContent = 'Gagal'; }
+      });
+      pre.appendChild(b);
+    });
+
+    // Judul -> anchor + daftar isi.
+    var used = {};
+    tocEl.innerHTML = '';
+    contentEl.querySelectorAll('h2, h3').forEach(function (h) {
+      var id = docId + '--' + slug(h.textContent, used);
+      h.id = id;
+      var a = document.createElement('a');
+      a.textContent = h.textContent;
+      a.href = '#' + id;
+      if (h.tagName === 'H3') a.className = 'sub';
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        h.scrollIntoView();
+        history.replaceState(null, '', '#' + id);
+      });
+      tocEl.appendChild(a);
+    });
+  }
+
+  function load(docId, anchor) {
+    var d = DOCS.filter(function (x) { return x.id === docId; })[0];
+    renderNav(docId);
+    document.title = d.title + ' · Dokumentasi KriyaTrack API';
+    var show = function (md) {
+      contentEl.innerHTML = marked.parse(md, { gfm: true, breaks: false });
+      enhance(docId);
+      if (anchor && document.getElementById(anchor)) document.getElementById(anchor).scrollIntoView();
+      else window.scrollTo(0, 0);
+    };
+    if (cache[d.file]) return show(cache[d.file]);
+    contentEl.innerHTML = '<p class="state">Memuat dokumen…</p>';
+    fetch(d.file, { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function (md) { cache[d.file] = md; show(md); })
+      .catch(function (e) {
+        contentEl.innerHTML = '<p class="state err">Dokumen tidak dapat dimuat (' + e.message + '). Muat ulang halaman, atau baca langsung di folder <code>docs/</code> repositori.</p>';
+      });
+  }
+
+  var current = null;
+  function route() {
+    var raw = (location.hash || '').replace(/^#/, '');
+    var parts = raw.split('--');
+    var id = routeId();
+    if (DOCS.some(function (d) { return d.id === parts[0]; })) id = parts[0];
+    if (id !== current) { current = id; load(id, parts.length > 1 ? raw : null); }
+    else if (parts.length > 1 && document.getElementById(raw)) document.getElementById(raw).scrollIntoView();
+  }
+  window.addEventListener('hashchange', route);
+  route();
+
+  // Tema: ikuti sistem; tombol mengganti dan mengingat pilihan (bila penyimpanan tersedia).
+  var root = document.documentElement;
+  try { var saved = localStorage.getItem('kt-docs-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+  document.getElementById('themeBtn').addEventListener('click', function () {
+    var isDark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var next = isDark ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('kt-docs-theme', next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
