@@ -391,7 +391,8 @@ const supabaseRepo: Repo = {
       .select()
       .single();
     if (updErr || !updated) {
-      return { error: `Gagal memperbarui status pesanan: ${updErr?.message}`, statusCode: 500 };
+    console.error('[repo.updateOrderStatus] update gagal:', updErr?.message); // detail DB hanya di log server
+      return { error: 'Gagal memperbarui status pesanan', statusCode: 500 };
     }
 
     const baseNote = input.note?.trim() || `Status diubah menjadi ${input.status}`;
