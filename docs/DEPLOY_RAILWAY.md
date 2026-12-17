@@ -42,7 +42,7 @@ Railway mendeteksi Node.js dari `package.json`, memasang dependensi, dan memakai
 | Start command | `npm start` (= `cross-env NODE_ENV=production tsx server.ts`) |
 | Healthcheck path | `/api/v1/health` |
 | Restart policy | ulang bila gagal (maks. 3 kali) |
-| Versi Node | `>=20` (dari `engines`) |
+| Versi Node | `>=22` (dari `engines` dan `.node-version`). **Wajib 22+**: `@supabase/supabase-js` butuh WebSocket bawaan Node 22; di Node 20 klien Supabase gagal dibuat |
 
 Tidak ada langkah build (`tsx` menjalankan TypeScript langsung).
 
@@ -113,6 +113,7 @@ Lalu **redeploy** front-end (variabel baru hanya terbaca setelah deploy ulang). 
 | Deploy gagal, log: `Backend produksi tanpa perlindungan ditolak` | `API_KEY` belum diisi | Isi `API_KEY` di Variables |
 | Log: `API_KEY terlalu pendek` | Kurang dari 24 karakter | Buat ulang dengan perintah Langkah 1 |
 | Log: `AUTH_REQUIRED=true membutuhkan SUPABASE_...` | `AUTH_REQUIRED=true` | Set `false` |
+| Log: `Node.js detected but native WebSocket not found`, `/orders` 500, health `supabase_client_ok: false` | Railway memakai Node 20 atau lebih lama | Pastikan `engines.node` = `>=22` dan `.node-version` = `22` ada di repo; atau set variabel `RAILPACK_NODE_VERSION=22` / `NIXPACKS_NODE_VERSION=22`, lalu redeploy |
 | Healthcheck gagal / layanan restart terus | Error saat start | Lihat tab **Deployments → Logs** untuk pesan error di atas |
 | `health` menunjukkan `"storage":"memory"` | `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` kosong atau salah ketik | Periksa Variables; data tidak tersimpan permanen dalam mode ini |
 | `401` dari front-end padahal login | Kunci di Vercel ≠ kunci di Railway, atau belum redeploy | Samakan nilainya persis, redeploy Vercel |
