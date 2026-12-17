@@ -14,7 +14,7 @@ import {
   saveForecastRunToDb,
 } from './server/forecastingLab.ts';
 import { repo } from './server/repo.ts';
-import { isSupabaseConfigured } from './server/config/supabase.js';
+import { describeSupabase, isSupabaseConfigured } from './server/config/supabase.js';
 import { requireAuth } from './server/middlewares/authMiddleware.js';
 import {
   MIN_API_KEY_LENGTH,
@@ -111,6 +111,7 @@ async function createServer() {
       ai_model:
         process.env.OPENROUTER_MODEL?.trim() || 'meta/muse-ember-1.1:free',
       supabase_configured: isSupabaseConfigured(),
+      supabase_client_ok: describeSupabase().valid, // false = SUPABASE_URL/KEY salah format
       auth_required: authRequired,
       api_key_required: Boolean(apiKey),
       storage: repo.mode, // 'supabase' (persisten) atau 'memory' (demo)
@@ -811,6 +812,16 @@ async function createServer() {
       message: 'Endpoint tidak ditemukan',
     });
   });
+
+  // Diagnosis konfigurasi tanpa membocorkan rahasia (hanya host).
+  const sb = describeSupabase();
+  console.log(
+    sb.valid
+      ? `[supabase] terhubung ke ${sb.host}`
+      : sb.configured
+        ? '[supabase] PERINGATAN: SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY terisi tetapi tidak valid — periksa tanda kutip, spasi, atau awalan https://'
+        : '[supabase] tidak dikonfigurasi — memakai penyimpanan in-memory (demo)'
+  );
 
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {

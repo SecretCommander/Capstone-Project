@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
-import { normalizeSupabaseUrl } from './config/supabase.js';
+import { normalizeSupabaseKey, normalizeSupabaseUrl } from './config/supabase.js';
 import {
   generateFutureCalendarFeatures,
   getRandomForestTrees,
@@ -99,13 +99,19 @@ const localForecastRuns: FlForecastRun[] = [];
 
 export function getSupabaseAdmin(): SupabaseClient | null {
   const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const key = normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !key || url.includes('your-project-id')) {
     return null;
   }
-  return createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  try {
+    return createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  } catch (err) {
+    // Konfigurasi salah tidak boleh membuat endpoint 500: jatuh ke data lokal.
+    console.error('[forecastingLab] Gagal membuat klien Supabase:', err instanceof Error ? err.message : err);
+    return null;
+  }
 }
 
 export async function fetchMonthlyActuals(): Promise<{
