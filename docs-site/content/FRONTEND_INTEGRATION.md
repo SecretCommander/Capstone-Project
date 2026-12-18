@@ -185,6 +185,42 @@ Untuk semua endpoint AI: timeout klien ≥ 90 detik, render `reply` chat sebagai
 
 `400` validasi menyertakan `errors[]` dan `fields{}` (pesan per field, mis. `fields.contact`); `message` siap ditampilkan. Detail dan contoh ada di [API.md](API.md).
 
+
+### Hapus pesanan (`DELETE`)
+
+Hapus di **backend dulu**, baru dari tampilan lokal. Bila hanya dihapus lokal, pesanan muncul lagi saat daftar dibaca ulang dari `GET /orders`.
+
+| Respons backend | Tindakan FE |
+|---|---|
+| `200` | Hapus dari state lokal |
+| `404` | Hapus dari state lokal (sudah tidak ada di backend) |
+| `409` (status `Selesai`) | Minta konfirmasi khusus; bila setuju ulangi dengan `?force=true` |
+| `401` / `429` / `5xx` | **Jangan** hapus lokal; tampilkan error dan biarkan pengguna mencoba lagi |
+
+```ts
+// features/orders/lib/api.ts
+export async function deleteOrder(id: string, force = false) {
+  const res = await fetch(`/api/backend/v1/orders/${id}${force ? "?force=true" : ""}`, {
+    method: "DELETE",
+  });
+  if (res.ok || res.status === 404) return { ok: true as const };
+  const json = await res.json().catch(() => ({}));
+  return { ok: false as const, status: res.status, message: json.message ?? "Gagal menghapus pesanan" };
+}
+```
+```ts
+// handler tombol hapus pada halaman detail
+const r = await deleteOrder(order.id);              // pakai id (UUID), bukan order_code
+if (r.ok) removeFromStore(order.id);                // baru hapus lokal
+else if (r.status === 409 && confirm("Pesanan Selesai. Hapus permanen?")) {
+  const f = await deleteOrder(order.id, true);
+  if (f.ok) removeFromStore(order.id); else toast.error(f.message);
+} else toast.error(r.message);
+```
+- Proxy `app/api/backend/[...path]/route.ts` harus mengekspor `DELETE` dan `PATCH`: `export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };`
+- Setelah pesanan dibaca dari backend, hapus data pesanan lama di `localStorage` agar sync tidak menghidupkan kembali data lama.
+- Hapus bersifat **permanen** dan ikut menghapus riwayat status; beri konfirmasi di UI sebelum memanggil.
+
 ---
 
 ## 4. Catatan penting & risiko
