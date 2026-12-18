@@ -246,6 +246,39 @@ Pesan lain: `Status tidak boleh mundur dari Produksi ke DP` · `Pembayaran meleb
 
 ---
 
+### Syarat input (ringkas, untuk validasi di sisi FE)
+
+Validasi FE sebaiknya memakai batas yang sama agar pengguna melihat error sebelum request dikirim. Server tetap memvalidasi ulang. Semua nominal berupa angka Rupiah tanpa format.
+
+| Endpoint | Field | Wajib | Syarat |
+|---|---|---|---|
+| `POST /orders` | `customer_name` | Ya | Teks, min 2 |
+| | `contact` | Ya | Teks, min 5 |
+| | `product_name` | Ya | Teks, min 2 (juga menjadi kategori) |
+| | `quantity` | Ya | Bilangan bulat, min 1 |
+| | `unit_price` | Ya | Angka **> 0** (Rp 0 ditolak) |
+| | `dp_amount` | Tidak | Angka ≥ 0 (default 0), tidak boleh > `quantity × unit_price` |
+| | `size`, `color` | Tidak | Teks, maks 50 |
+| | `notes` | Tidak | Teks, maks 500 |
+| | `shipping_address` | Tidak | Teks, maks 500, boleh kosong |
+| | `product_category` | Tidak | Kosongkan; diturunkan dari nama produk |
+| `PATCH /orders/:id` | semua field di atas kecuali `dp_amount`, `product_category` | Tidak | Minimal **satu** field; aturan sama; `size`/`color`/`notes`/`shipping_address` boleh `""` |
+| `PATCH /orders/:id/status` | `status` | Ya | `DP`, `Produksi`, `Pelunasan`, `Siap Kirim`, `Selesai` |
+| | `additional_payment` | Tidak | Angka ≥ 0 (default 0), tidak boleh > sisa tagihan |
+| | `note` | Tidak | Teks |
+| `GET /orders` | `status` | Tidak | `Semua` atau salah satu dari lima status |
+| | `search` | Tidak | Maks 50; hanya huruf, angka, spasi, `.` `-` `_` |
+| | `include` | Tidak | `history` |
+| `DELETE /orders/:id` | `force` (query) | Tidak | `true` bila status `Selesai` |
+| `POST /auth/login` | `email` | Ya | Format email valid (domain apa pun), maks 254 |
+| | `password` | Ya | Maks 200 |
+| `POST /auth/refresh` | `refresh_token` | Ya | Maks 500 |
+
+Catatan:
+- Kirim **satu request per item** pesanan. Kode PO dibuat server; jangan mengirim kode sendiri, pakai `order_code` dari respons `201`.
+- Pesanan dari form publik harus membawa `unit_price` dari batch/katalog (> 0); tanpa harga request ditolak `400`.
+- Error validasi: `400` dengan `message`, `errors[]`, dan `fields{}`. Pelanggaran aturan bisnis hanya mengembalikan `message`.
+
 ### Ringkasan aturan bisnis
 | Aturan | Perilaku |
 |---|---|
