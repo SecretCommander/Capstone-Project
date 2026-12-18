@@ -113,3 +113,127 @@ export const getOrdersQuerySchema = Joi.object({
       'string.max': 'Kata kunci pencarian maksimal 50 karakter',
     }),
 });
+
+// ---------------------------------------------------------------------------
+// Batch Open PO (definisi batch dikelola dari halaman /batch front-end)
+// Batas disamakan dengan validasi front-end: judul, slug, deadline YYYY-MM-DD,
+// minimal 1 produk, field bertipe select minimal 2 opsi.
+// ---------------------------------------------------------------------------
+import { randomUUID } from 'node:crypto';
+
+const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+// ID produk/field dipertahankan apa adanya (jawaban pelanggan merujuk fieldId, harga mengikuti
+// produk). Bila tidak dikirim, dibuatkan UUID sekali saat disimpan.
+const idField = Joi.string()
+  .trim()
+  .min(1)
+  .max(100)
+  .default(() => randomUUID());
+
+const batchProductSchema = Joi.object({
+  id: idField,
+  name: Joi.string().trim().min(1).max(150).required().messages({
+    'any.required': 'Nama produk batch wajib diisi',
+    'string.empty': 'Nama produk batch wajib diisi',
+  }),
+  price: Joi.number().positive().required().messages({
+    'any.required': 'Harga produk batch wajib diisi',
+    'number.positive': 'Harga produk batch harus lebih dari 0',
+    'number.base': 'Harga produk batch harus berupa angka',
+  }),
+  sizes: Joi.array().items(Joi.string().trim().max(50)).max(50).default([]),
+  colors: Joi.array().items(Joi.string().trim().max(50)).max(50).default([]),
+}).unknown(true); // field lain milik front-end (gambar, dsb.) disimpan apa adanya
+
+const batchFieldSchema = Joi.object({
+  id: idField,
+  label: Joi.string().trim().min(1).max(300).required().messages({
+    'any.required': 'Label field batch wajib diisi',
+    'string.empty': 'Label field batch wajib diisi',
+  }),
+  type: Joi.string().trim().max(30),
+  required: Joi.boolean(),
+  // Field bertipe select wajib punya minimal 2 opsi.
+  options: Joi.when('type', {
+    is: 'select',
+    then: Joi.array().min(2).max(100).required().messages({
+      'array.min': 'Field bertipe select minimal punya 2 opsi',
+      'any.required': 'Field bertipe select minimal punya 2 opsi',
+    }),
+    otherwise: Joi.array().max(100),
+  }),
+}).unknown(true);
+
+const dateOnly = Joi.string()
+  .trim()
+  .pattern(DATE_PATTERN)
+  .custom((v, helpers) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v
+      ? helpers.error('date.invalid')
+      : v;
+  })
+  .messages({
+    'string.pattern.base': 'Tenggat harus berformat YYYY-MM-DD (contoh: 2026-12-31)',
+    'date.invalid': 'Tanggal tenggat tidak valid',
+  });
+
+const batchFields = {
+  title: Joi.string().trim().min(2).max(150).messages({
+    'string.empty': 'Judul batch wajib diisi',
+    'string.min': 'Judul batch minimal 2 karakter',
+  }),
+  slug: Joi.string().trim().lowercase().max(80).pattern(SLUG_PATTERN).messages({
+    'string.pattern.base': 'Slug hanya huruf kecil, angka, dan tanda minus (contoh: open-po-desember-2026)',
+  }),
+  description: Joi.string().trim().max(2000).allow('', null),
+  deadline: dateOnly.allow(null),
+  status: Joi.string().trim().lowercase().max(30).messages({
+    'string.empty': 'Status batch tidak boleh kosong',
+  }),
+  products: Joi.array()
+    .items(batchProductSchema)
+    .min(1)
+    .max(100)
+    .unique('id')
+    .messages({
+      'array.min': 'Batch minimal punya 1 produk',
+      'array.unique': 'ID produk dalam satu batch tidak boleh kembar',
+    }),
+  fields: Joi.array()
+    .items(batchFieldSchema)
+    .max(50)
+    .unique('id')
+    .messages({ 'array.unique': 'ID field dalam satu batch tidak boleh kembar' }),
+};
+
+export const createBatchSchema = Joi.object({
+  ...batchFields,
+  title: batchFields.title.required().messages({ 'any.required': 'Judul batch wajib diisi' }),
+  status: batchFields.status.default('draft'),
+  products: batchFields.products
+    .required()
+    .messages({ 'any.required': 'Batch minimal punya 1 produk' }),
+  fields: batchFields.fields.default([]),
+});
+
+export const updateBatchSchema = Joi.object(batchFields)
+  .min(1)
+  .messages({ 'object.min': 'Sertakan minimal satu field yang diubah' });
+
+export const getBatchesQuerySchema = Joi.object({
+  status: Joi.string().trim().lowercase().max(30),
+  search: Joi.string()
+    .trim()
+    .max(50)
+    .pattern(/^[\p{L}\p{N} .\-_]*$/u)
+    .allow('')
+    .messages({
+      'string.pattern.base': 'Kata kunci pencarian mengandung karakter yang tidak diizinkan',
+      'string.max': 'Kata kunci pencarian maksimal 50 karakter',
+    }),
+});
+
+export { SLUG_PATTERN };

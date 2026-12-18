@@ -12,7 +12,8 @@ Memetakan model data dan alur front-end **KriyaTrack (Next.js 16, chiessewby)** 
 | Atribut produk | Mengikuti front-end: `size`, `color`, `notes` | Backend menerima & mengembalikan field ini; disimpan di `custom_spec` (`"M · Sage \| catatan"`), **tanpa migrasi database** |
 | Alamat pengiriman | Mengikuti front-end (diisi dari catatan, boleh kosong) | `shipping_address` opsional |
 | Status | Mengikuti front-end: 5 status termasuk `Selesai` | Backend mendukung `Selesai`; "aktif" = bukan `Selesai` |
-| Batch Open PO & form publik | **Tetap di Next.js, disimpan ke Supabase dari Next.js** | Tidak ada perubahan backend; lihat catatan di bagian 4 |
+| Batch Open PO | **Dikelola backend** (`/api/v1/batches` + `/api/v1/public/batches`, tabel Supabase `batches`) | Semula di Next.js; dipindah karena `.data/batches.json` tidak persisten di Vercel. Lihat bagian 4 |
+| Form publik | Halaman form tetap di Next.js; pesanan dikirim ke `POST /api/v1/orders` | Harga dari `products[].price` batch; jawaban batch masuk `notes` |
 | Login | **Backend menyediakan login Supabase Auth** (`/api/v1/auth/*`); penyimpanan sesi (cookie) tetap di Next.js | Semula mengikuti front-end, lalu diubah atas permintaan FE. Lapis 1: `X-API-Key`; lapis 2 (opsional, `AUTH_REQUIRED=true`): Bearer token admin (bagian 4) |
 
 ---
@@ -225,33 +226,32 @@ else if (r.status === 409 && confirm("Pesanan Selesai. Hapus permanen?")) {
 
 ## 4. Catatan penting & risiko
 
-### Batch Open PO dan form publik (di luar backend)
-**Kontrak: backend tidak memiliki endpoint batch/submission, dan itu disengaja.** Daftar batch, detail batch (slug), CRUD admin batch (create/update/delete/publish/close) beserta struktur products/sizes/colors/fields, serta penerimaan form publik adalah tanggung jawab Route Handler Next.js (`/api/batches`, `/api/submissions`, `/api/submissions/ack`) yang menyimpan ke Supabase dari Next.js. Backend hanya menjadi sumber kebenaran **pesanan**.
+### Batch Open PO dan form publik
 
-Jembatan ke backend: setelah submission divalidasi di Next.js, kirim **satu `POST /api/v1/orders` per item** (server-side lewat `backendFetch`):
+**Batch kini dikelola backend** (kontrak lengkap di [API.md](API.md) bagian 3b). Ini mengubah keputusan awal ("batch di Next.js") karena `.data/batches.json` tidak persisten di Vercel serverless. Pesanan tetap lewat `/api/v1/orders`.
 
-| Payload form publik | Body `POST /api/v1/orders` |
+**Yang dilakukan FE**
+1. Ubah route internal menjadi **proxy** ke backend (`backendFetch`), lalu hapus `.data/batches.json`:
+
+| Route FE | Backend |
 |---|---|
-| `customerName` | `customer_name` |
-| `contact` | `contact` |
-| `shippingAddress` (atau `notes` bila alamat tidak ada) | `shipping_address` |
-| `product` | `product_name` |
-| `size` · `color` | `size`, `color` (server menyusun `variant`) |
-| `quantity` | `quantity` |
-| `unitPrice` | `unit_price` |
-| `dp` | `dp_amount` (0 bila belum bayar) |
-| `notes` | `notes` |
-| `batchSlug` / jawaban batch | **tidak ada kolom**; simpan di Supabase sisi Next.js, atau tulis ke `notes` (mis. `"[batch: po-januari] ..."`) bila perlu terlihat di backend |
+| `GET /api/batches` (`?status=`, `?search=`) | `GET /api/v1/batches` |
+| `GET /api/batches/[id]` (id atau slug) | `GET /api/v1/batches/{idOrSlug}` |
+| `POST /api/batches` | `POST /api/v1/batches` |
+| `PATCH /api/batches/[id]` | `PATCH /api/v1/batches/{idOrSlug}` |
+| `DELETE /api/batches/[id]` | `DELETE /api/v1/batches/{idOrSlug}` |
+| Halaman publik `/form` (daftar) | `GET /api/v1/public/batches` |
+| Halaman publik `/form` (detail) | `GET /api/v1/public/batches/{slug}` |
 
-Respons `201` memberi `id` dan `order_code`; simpan `id` itu pada submission sebagai tanda "sudah diimpor" (padanan `ack`) agar tidak terkirim dua kali. Backend tidak punya idempotency key: pencegahan duplikat adalah tugas Next.js.
+2. **Halaman publik wajib memakai `/public/batches`** (hanya `open`, draft tidak pernah bocor). Route admin memakai `/batches` (semua status) dan tetap dijaga sesi login di proxy.
+3. Pemetaan field: judul → `title`, slug → `slug`, tenggat → `deadline` (`YYYY-MM-DD`), status → `status`, produk → `products[]` (`id`, `name`, `price`, `sizes[]`, `colors[]`), field form → `fields[]` (`id`, `label`, `type`, `required`, `options[]`). Kirim kembali `id` produk dan field yang sama pada setiap `PATCH`.
+4. Slug bentrok dijawab `409`: tampilkan pesannya agar pemilik mengganti slug (tidak ada suffix otomatis).
+5. Pesanan dari form publik: per item kirim `POST /api/v1/orders` dengan `unit_price` dari `products[].price`; jawaban field digabung ke `notes` (maks 500 karakter).
+6. Gunakan `id`/`order_code` dari respons `201` sebagai tanda pesanan tersimpan. Backend tidak punya idempotency key; pencegahan duplikat adalah tugas Next.js.
 
-Bila kelak tim ingin batch/submission dipindah ke backend, itu butuh tabel Supabase baru dan endpoint baru; bukan bagian kontrak saat ini.
+**Syarat di sisi server (pemilik backend):** jalankan `supabase/batches_schema.sql` sekali di Supabase SQL Editor. Sebelum itu endpoint batch membalas `503`.
 
-Karena disimpan di Supabase dari Next.js, **pesanan hasil form publik tidak otomatis ada di backend** kecuali Next.js meneruskannya. Pilih salah satu agar chat AI dan analitik backend melihat semua pesanan:
-- Saat pengajuan masuk (`POST /api/submissions`), Route Handler Next.js **juga memanggil** `backendFetch("/api/v1/orders", { method: "POST", body })` (DP 0; endpoint publik ini aman karena kunci hanya ada di server), **atau**
-- Next.js menulis pengajuan ke tabel `orders` Supabase yang sama dengan format yang diharapkan backend (`status: 'DP'`, `custom_spec` format `"<Size> · <Warna> | <Catatan>"`).
-
-Opsi pertama lebih aman karena aturan bisnis tetap lewat satu pintu. Jika tidak dilakukan, data pesanan publik hanya hidup di sisi Next.js.
+**Peringatan sebelum `AUTH_REQUIRED=true` dinyalakan:** `POST /api/v1/orders` dari form publik tidak membawa token pengguna dan akan ditolak `401`. Keputusan untuk jalur pesanan publik (mis. endpoint khusus yang hanya menerima `X-API-Key`) harus diambil lebih dulu.
 
 ### Kontrak autentikasi/admin
 Backend kini menyediakan login pengguna lewat Supabase Auth: `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout` (kontrak lengkap, contoh, dan tabel 401/403 di [API.md](API.md) bagian 1b). Dua lapis tetap berlaku:

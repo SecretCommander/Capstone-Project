@@ -292,6 +292,84 @@ Catatan:
 
 ---
 
+## 3b. Batch Open PO (`/api/v1/batches` dan `/api/v1/public/batches`)
+
+Definisi batch yang dikelola dari halaman `/batch`: judul, slug, tenggat, status, produk (harga, ukuran, warna), dan field form. Disimpan di tabel Supabase `batches` (SQL: `supabase/batches_schema.sql`, dijalankan sekali oleh pemilik backend). Selama tabel belum dibuat, endpoint batch membalas `503` "Fitur batch belum aktif". Tidak ada data contoh (seed) yang dibuat di Supabase.
+
+### Dua kelompok endpoint
+
+| Kelompok | Isi | Dipakai oleh |
+|---|---|---|
+| `/api/v1/batches...` | **Semua** status (draft, open, closed), baca dan tulis | Halaman admin `/batch` |
+| `/api/v1/public/batches...` | **Hanya status `open`**, baca-saja. Batch `draft`/`closed` tidak pernah dikembalikan, dan detailnya `404` | Halaman publik `/form` |
+
+Dengan pemisahan ini draft tidak bocor ke form publik walau FE lalai memfilter. Form publik **wajib** memakai `/public/batches`.
+
+### Aturan akses
+- Semua endpoint wajib `X-API-Key` (dipegang proxy Next.js; browser tidak memanggil langsung).
+- `GET` (admin maupun publik) tidak butuh token pengguna.
+- **Mutasi** (`POST`/`PATCH`/`DELETE` di `/batches`): selama `AUTH_REQUIRED=false` (kondisi sekarang) cukup `X-API-Key`; perlindungan sesi login dilakukan proxy Next.js (tolak `401` bila belum login) seperti endpoint pesanan. Bila `AUTH_REQUIRED=true`, mutasi wajib Bearer token **admin** (`401`/`403`).
+
+`{idOrSlug}` pada rute boleh berupa **UUID atau slug**.
+
+### Objek `Batch`
+```json
+{
+  "id": "uuid",
+  "slug": "open-po-desember-2026",
+  "title": "Open PO Desember 2026",
+  "description": "Batch akhir tahun",
+  "deadline": "2026-12-31",
+  "status": "open",
+  "products": [
+    { "id": "prd-blouse", "name": "Blouse Linen Sage", "price": 385000, "sizes": ["S", "M", "L"], "colors": ["Sage"] }
+  ],
+  "fields": [
+    { "id": "fld-nama", "label": "Nama untuk sulaman", "type": "text", "required": true },
+    { "id": "fld-warna", "label": "Warna benang", "type": "select", "options": ["Putih", "Hitam"] }
+  ],
+  "created_at": "2026-12-19T01:00:00.000Z",
+  "updated_at": "2026-12-19T01:00:00.000Z"
+}
+```
+
+### Batas validasi (disamakan dengan front-end)
+| Field | Aturan |
+|---|---|
+| `title` | Wajib saat buat, 2–150 karakter |
+| `slug` | Opsional; huruf kecil, angka, `-` (maks 80). Kosong → dibuat otomatis dari judul. **Bentrok → `409`, tidak ada suffix otomatis**: pemilik harus mengganti slug |
+| `deadline` | `YYYY-MM-DD` atau `null`. Format lain (termasuk `DD-MM-YYYY` dan tanggal tidak ada seperti `2026-02-30`) → `400` |
+| `status` | Teks bebas maks 30 karakter, dinormalisasi huruf kecil, default `draft`. Disarankan `draft`/`open`/`closed` |
+| `products` | **Minimal 1** (maks 100); tiap produk wajib `name` dan `price` > 0; `sizes`/`colors` array string (default `[]`) |
+| `fields` | Opsional (maks 50); tiap field wajib `label`; field `type: "select"` wajib `options` **minimal 2** |
+| `description` | Maks 2000 karakter |
+
+**ID dipertahankan apa adanya.** `id` pada produk dan field disimpan persis seperti dikirim (jawaban pelanggan merujuk `fieldId`, harga mengikuti produk). `id` yang tidak dikirim dibuatkan UUID sekali saat disimpan, lalu **kirim kembali `id` yang sama** pada setiap `PATCH`. `id` kembar dalam satu array → `400`. Field lain milik FE di dalam produk/field (gambar, dsb.) juga disimpan apa adanya.
+
+### Endpoint
+
+| Metode | Path | Keterangan |
+|---|---|---|
+| `GET` | `/api/v1/batches` | Semua status. Query: `status`, `search` (judul/slug, maks 50 karakter). Terbaru dulu |
+| `GET` | `/api/v1/batches/{idOrSlug}` | Detail (semua status), `404` bila tidak ada |
+| `POST` | `/api/v1/batches` | Buat → `201`. `400` (`errors[]` + `fields{}`), `409` slug bentrok |
+| `PATCH` | `/api/v1/batches/{idOrSlug}` | Ubah, minimal satu field. `products`/`fields` yang dikirim **menggantikan seluruh isi** lama. `404`/`409` |
+| `DELETE` | `/api/v1/batches/{idOrSlug}` | Hapus permanen → `200`; `404` bila tidak ada |
+| `GET` | `/api/v1/public/batches` | **Hanya `open`**, terbaru dulu |
+| `GET` | `/api/v1/public/batches/{idOrSlug}` | Hanya `open`; selain itu `404` (sama untuk "tidak ada" dan "bukan open") |
+
+Respons memakai envelope backend: daftar `{ "status":"success", "count": n, "data": [Batch] }`, detail dan tulis `{ "status":"success", "message"?, "data": Batch }`, gagal `{ "status":"fail", "message", "errors"?, "fields"? }`. Proxy FE memetakan ke format UI (mis. `{ ok:true, batches }` / `{ ok:true, batch }`).
+
+### Semantik yang ditetapkan
+- **Lebih dari satu batch `open` diperbolehkan.** Backend tidak membatasi. Urutan daftar selalu terbaru dulu, jadi "batch open pertama" = yang paling baru dibuat.
+- **`deadline` hanya informasi.** Backend tidak menolak pesanan yang melewati tanggal itu (pesanan belum terhubung ke batch). Penolakan pesanan setelah tenggat dilakukan di FE.
+- **Hapus bersifat permanen** dan tidak memeriksa pesanan. Pesanan yang sudah dibuat tidak ikut terhapus dan tidak terhubung ke batch di database. Beri konfirmasi di UI.
+
+### Pesanan dari form publik
+Server Next.js membaca `GET /api/v1/public/batches/{slug}`, lalu mengirim **satu `POST /api/v1/orders` per item**: `product_name`, `size`, `color`, `quantity`, dan `unit_price` yang diambil dari `products[].price` batch (**bukan** dari input pelanggan). Skema pesanan belum punya kolom khusus batch; jawaban field batch digabung ke `notes` (maks 500 karakter, dipotong di sisi FE).
+
+---
+
 ## 4. Analytics & Data Historis
 
 ### `GET /api/v1/analytics/overview`

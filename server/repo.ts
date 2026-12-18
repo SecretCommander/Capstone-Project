@@ -55,6 +55,32 @@ export interface EditOrderInput {
   shipping_address?: string | null;
 }
 
+export interface BatchRecord {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  deadline: string | null;
+  status: string;
+  products: Array<Record<string, unknown>>;
+  fields: Array<Record<string, unknown>>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NewBatchInput {
+  slug?: string;
+  title: string;
+  description?: string | null;
+  deadline?: string | null; // YYYY-MM-DD
+  status?: string;
+  products?: Array<Record<string, unknown>>;
+  fields?: Array<Record<string, unknown>>;
+}
+
+export type EditBatchInput = Partial<NewBatchInput>;
+export type BatchResult = { error?: string; statusCode?: number; data?: BatchRecord };
+
 export type UpdateResult = { error?: string; statusCode?: number; data?: OrderRecord };
 
 export interface NewPredictionLog {
@@ -77,6 +103,11 @@ export interface Repo {
   updateOrderStatus(id: string, input: UpdateStatusInput): Promise<UpdateResult>;
   updateOrder(id: string, patch: EditOrderInput): Promise<UpdateResult>;
   deleteOrder(id: string, force?: boolean): Promise<{ error?: string; statusCode?: number }>;
+  getBatches(filters?: { status?: string; search?: string }): Promise<BatchRecord[]>;
+  getBatch(idOrSlug: string): Promise<BatchRecord | null>;
+  createBatch(input: NewBatchInput): Promise<BatchResult>;
+  updateBatch(idOrSlug: string, patch: EditBatchInput): Promise<BatchResult>;
+  deleteBatch(idOrSlug: string): Promise<{ error?: string; statusCode?: number }>;
   getHistoricalSales(): Promise<HistoricalSaleRecord[]>;
   addHistoricalSale(input: {
     period: string;
@@ -227,9 +258,26 @@ function evaluateOrderEdit(
   return { fields, newRemaining, newTotal };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80)
+      .replace(/-+$/g, '') || 'batch'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Implementasi in-memory (membungkus store lama)
 // ---------------------------------------------------------------------------
+
+const memoryBatches: BatchRecord[] = [];
 
 const memoryRepo: Repo = {
   mode: 'memory',
@@ -306,6 +354,67 @@ const memoryRepo: Repo = {
     store.orderLogs = store.orderLogs.filter((l) => l.order_id !== id);
     return {};
   },
+  async getBatches(filters) {
+    const q = filters?.search?.trim().toLowerCase();
+    return memoryBatches
+      .filter((b) => !filters?.status || b.status === filters.status)
+      .filter((b) => !q || b.title.toLowerCase().includes(q) || b.slug.includes(q))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  },
+  async getBatch(idOrSlug) {
+    return memoryBatches.find((b) => b.id === idOrSlug || b.slug === idOrSlug) ?? null;
+  },
+  async createBatch(input) {
+    const slug = input.slug || slugify(input.title);
+    if (memoryBatches.some((b) => b.slug === slug)) {
+      return { error: `Slug "${slug}" sudah dipakai batch lain`, statusCode: 409 };
+    }
+    const now = new Date().toISOString();
+    const batch: BatchRecord = {
+      id: crypto.randomUUID(),
+      slug,
+      title: input.title,
+      description: input.description ?? null,
+      deadline: input.deadline ?? null,
+      status: input.status || 'draft',
+      products: input.products ?? [],
+      fields: input.fields ?? [],
+      created_at: now,
+      updated_at: now,
+    };
+    memoryBatches.push(batch);
+    return { data: batch };
+  },
+  async updateBatch(idOrSlug, patch) {
+    const idx = memoryBatches.findIndex((b) => b.id === idOrSlug || b.slug === idOrSlug);
+    if (idx < 0) return { error: 'Batch tidak ditemukan', statusCode: 404 };
+    if (
+      patch.slug &&
+      memoryBatches.some((b, i) => i !== idx && b.slug === patch.slug)
+    ) {
+      return { error: `Slug "${patch.slug}" sudah dipakai batch lain`, statusCode: 409 };
+    }
+    const cur = memoryBatches[idx];
+    const next: BatchRecord = {
+      ...cur,
+      ...(patch.slug !== undefined && { slug: patch.slug }),
+      ...(patch.title !== undefined && { title: patch.title }),
+      ...(patch.description !== undefined && { description: patch.description ?? null }),
+      ...(patch.deadline !== undefined && { deadline: patch.deadline }),
+      ...(patch.status !== undefined && { status: patch.status }),
+      ...(patch.products !== undefined && { products: patch.products }),
+      ...(patch.fields !== undefined && { fields: patch.fields }),
+      updated_at: new Date().toISOString(),
+    };
+    memoryBatches[idx] = next;
+    return { data: next };
+  },
+  async deleteBatch(idOrSlug) {
+    const idx = memoryBatches.findIndex((b) => b.id === idOrSlug || b.slug === idOrSlug);
+    if (idx < 0) return { error: 'Batch tidak ditemukan', statusCode: 404 };
+    memoryBatches.splice(idx, 1);
+    return {};
+  },
   async getHistoricalSales() {
     return store.historicalSales;
   },
@@ -374,6 +483,32 @@ function toOrder(row: any): OrderRecord {
     created_at: row.created_at,
     updated_at: row.updated_at ?? row.created_at,
   });
+}
+
+/** Tabel `batches` belum dibuat (jalankan supabase/batches_schema.sql). */
+export class BatchTableMissing extends Error {
+  constructor() {
+    super('Fitur batch belum aktif: tabel batches belum dibuat di Supabase');
+    this.name = 'BatchTableMissing';
+  }
+}
+
+const isMissingTable = (e: { code?: string; message?: string } | null | undefined) =>
+  Boolean(e && (e.code === '42P01' || e.code === 'PGRST205' || /schema cache|does not exist/i.test(e.message ?? '')));
+
+function toBatch(row: any): BatchRecord {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    description: row.description ?? null,
+    deadline: row.deadline ? String(row.deadline).slice(0, 10) : null,
+    status: row.status,
+    products: Array.isArray(row.products) ? row.products : [],
+    fields: Array.isArray(row.fields) ? row.fields : [],
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? row.created_at,
+  };
 }
 
 function toLog(row: any): OrderStatusLog {
@@ -576,6 +711,95 @@ const supabaseRepo: Repo = {
       console.error('[repo.deleteOrder] hapus order gagal:', delErr.message);
       return { error: 'Gagal menghapus pesanan', statusCode: 500 };
     }
+    return {};
+  },
+
+  async getBatches(filters) {
+    let q = db().from('batches').select('*').order('created_at', { ascending: false });
+    if (filters?.status) q = q.eq('status', filters.status);
+    const search = filters?.search?.trim();
+    if (search) q = q.or(`title.ilike.%${search}%,slug.ilike.%${search}%`);
+    const { data, error } = await q;
+    if (error) {
+      if (isMissingTable(error)) throw new BatchTableMissing();
+      throw new Error(`Gagal mengambil batch: ${error.message}`);
+    }
+    return (data || []).map(toBatch);
+  },
+
+  async getBatch(idOrSlug) {
+    const { data, error } = await db()
+      .from('batches')
+      .select('*')
+      .eq(UUID_RE.test(idOrSlug) ? 'id' : 'slug', idOrSlug)
+      .maybeSingle();
+    if (error) {
+      if (isMissingTable(error)) throw new BatchTableMissing();
+      return null;
+    }
+    return data ? toBatch(data) : null;
+  },
+
+  async createBatch(input) {
+    const row = {
+      slug: input.slug || slugify(input.title),
+      title: input.title,
+      description: input.description ?? null,
+      deadline: input.deadline ?? null,
+      status: input.status || 'draft',
+      products: input.products ?? [],
+      fields: input.fields ?? [],
+    };
+    const { data, error } = await db().from('batches').insert([row]).select().single();
+    if (error || !data) {
+      if (isMissingTable(error)) throw new BatchTableMissing();
+      if (error?.code === UNIQUE_VIOLATION) {
+        return { error: `Slug "${row.slug}" sudah dipakai batch lain`, statusCode: 409 };
+      }
+      console.error('[repo.createBatch] gagal:', error?.message);
+      return { error: 'Gagal menyimpan batch', statusCode: 500 };
+    }
+    return { data: toBatch(data) };
+  },
+
+  async updateBatch(idOrSlug, patch) {
+    const update: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    for (const k of ['slug', 'title', 'status', 'products', 'fields'] as const) {
+      if (patch[k] !== undefined) update[k] = patch[k];
+    }
+    if (patch.description !== undefined) update.description = patch.description ?? null;
+    if (patch.deadline !== undefined) update.deadline = patch.deadline;
+
+    const { data, error } = await db()
+      .from('batches')
+      .update(update)
+      .eq(UUID_RE.test(idOrSlug) ? 'id' : 'slug', idOrSlug)
+      .select()
+      .maybeSingle();
+    if (error) {
+      if (isMissingTable(error)) throw new BatchTableMissing();
+      if (error.code === UNIQUE_VIOLATION) {
+        return { error: `Slug "${patch.slug}" sudah dipakai batch lain`, statusCode: 409 };
+      }
+      console.error('[repo.updateBatch] gagal:', error.message);
+      return { error: 'Gagal memperbarui batch', statusCode: 500 };
+    }
+    if (!data) return { error: 'Batch tidak ditemukan', statusCode: 404 };
+    return { data: toBatch(data) };
+  },
+
+  async deleteBatch(idOrSlug) {
+    const { data, error } = await db()
+      .from('batches')
+      .delete()
+      .eq(UUID_RE.test(idOrSlug) ? 'id' : 'slug', idOrSlug)
+      .select('id');
+    if (error) {
+      if (isMissingTable(error)) throw new BatchTableMissing();
+      console.error('[repo.deleteBatch] gagal:', error.message);
+      return { error: 'Gagal menghapus batch', statusCode: 500 };
+    }
+    if (!data || data.length === 0) return { error: 'Batch tidak ditemukan', statusCode: 404 };
     return {};
   },
 

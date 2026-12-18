@@ -25,7 +25,10 @@ import {
 } from './server/middlewares/security.ts';
 import type { ForecastModelId, OrderStatus } from './server/types.ts';
 import {
+  createBatchSchema,
   createOrderSchema,
+  getBatchesQuerySchema,
+  updateBatchSchema,
   updateOrderSchema,
   getOrdersQuerySchema,
   historicalSaleSchema,
@@ -106,6 +109,22 @@ async function createServer() {
   app.use(['/api/v1/ai', '/api/forecast/analyze'], rateLimit(aiLimit, 'permintaan AI'));
   if (apiKey) app.use(PROTECTED, requireApiKey(apiKey));
   if (authRequired) app.use(PROTECTED, requireAdmin);
+
+  // Batch Open PO: semua metode wajib API key. GET (baca) boleh tanpa token pengguna agar form
+  // publik di Next.js (server-side) bisa membaca batch; tulis (POST/PATCH/DELETE) wajib admin
+  // bila AUTH_REQUIRED=true.
+  app.use('/api/v1/batches', rateLimit(generalLimit));
+  if (apiKey) app.use('/api/v1/batches', requireApiKey(apiKey));
+  if (authRequired) {
+    app.use('/api/v1/batches', (req, res, next) =>
+      req.method === 'GET' || req.method === 'HEAD' ? next() : requireAdmin(req, res, next)
+    );
+  }
+
+  // Baca-saja untuk form publik: hanya batch berstatus `open`. Draft/closed tidak pernah
+  // dikembalikan (detail draft pun 404), jadi tidak bocor ke halaman publik walau FE lalai memfilter.
+  app.use('/api/v1/public', rateLimit(generalLimit));
+  if (apiKey) app.use('/api/v1/public', requireApiKey(apiKey));
 
   // Endpoint auth: API key + pembatas laju ketat (anti tebak password).
   const authLimit = Number(process.env.AUTH_RATE_LIMIT_PER_MIN) || 10;
@@ -282,6 +301,100 @@ async function createServer() {
         .json({ status: 'fail', message: result.error });
     }
     return res.json({ status: 'success', message: 'Pesanan berhasil dihapus' });
+  });
+
+  // 2b. Batch Open PO (definisi batch dari halaman /batch front-end)
+  // {id} pada rute dapat berupa UUID ATAU slug.
+  app.get('/api/v1/batches', async (req, res) => {
+    const { error, value } = getBatchesQuerySchema.validate(
+      {
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      },
+      { abortEarly: false }
+    );
+    if (error) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Parameter batch tidak valid',
+        errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
+      });
+    }
+    const data = await repo.getBatches({ status: value.status, search: value.search });
+    return res.json({ status: 'success', count: data.length, data });
+  });
+
+  app.get('/api/v1/public/batches', async (_req, res) => {
+    const data = await repo.getBatches({ status: 'open' });
+    return res.json({ status: 'success', count: data.length, data });
+  });
+
+  app.get('/api/v1/public/batches/:idOrSlug', async (req, res) => {
+    const batch = await repo.getBatch(req.params.idOrSlug);
+    // Sama 404-nya untuk "tidak ada" dan "bukan open" agar keberadaan draft tidak terbongkar.
+    if (!batch || batch.status !== 'open') {
+      return res.status(404).json({ status: 'fail', message: 'Batch tidak ditemukan' });
+    }
+    return res.json({ status: 'success', data: batch });
+  });
+
+  app.get('/api/v1/batches/:idOrSlug', async (req, res) => {
+    const batch = await repo.getBatch(req.params.idOrSlug);
+    if (!batch) {
+      return res.status(404).json({ status: 'fail', message: 'Batch tidak ditemukan' });
+    }
+    return res.json({ status: 'success', data: batch });
+  });
+
+  app.post('/api/v1/batches', async (req, res) => {
+    const { error, value } = createBatchSchema.validate(req.body, { abortEarly: false });
+    if (error) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Input batch tidak valid',
+        errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
+      });
+    }
+    const result = await repo.createBatch(value);
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ status: 'fail', message: result.error });
+    }
+    return res.status(201).json({
+      status: 'success',
+      message: 'Batch berhasil dibuat',
+      data: result.data,
+    });
+  });
+
+  app.patch('/api/v1/batches/:idOrSlug', async (req, res) => {
+    const { error, value } = updateBatchSchema.validate(req.body, { abortEarly: false });
+    if (error) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Input perubahan batch tidak valid',
+        errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
+      });
+    }
+    const result = await repo.updateBatch(req.params.idOrSlug, value);
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ status: 'fail', message: result.error });
+    }
+    return res.json({
+      status: 'success',
+      message: 'Batch berhasil diperbarui',
+      data: result.data,
+    });
+  });
+
+  app.delete('/api/v1/batches/:idOrSlug', async (req, res) => {
+    const result = await repo.deleteBatch(req.params.idOrSlug);
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ status: 'fail', message: result.error });
+    }
+    return res.json({ status: 'success', message: 'Batch berhasil dihapus' });
   });
 
   // 3. Analytics & Historical Sales
@@ -858,6 +971,12 @@ async function createServer() {
       res: express.Response,
       _next: express.NextFunction
     ) => {
+      if (err?.name === 'BatchTableMissing') {
+        return res.status(503).json({
+          status: 'error',
+          message: 'Fitur batch belum aktif di server (tabel batches belum dibuat)',
+        });
+      }
       console.error('[server error]', err);
       return res.status(500).json({
         status: 'error',
