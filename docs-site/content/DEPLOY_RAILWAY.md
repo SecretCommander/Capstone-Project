@@ -60,7 +60,7 @@ Buka layanan → tab **Variables** → tambahkan:
 | `SUPABASE_ANON_KEY` | anon key Supabase | Opsional (login memakai service-role key bila kosong) |
 | `AUTH_RATE_LIMIT_PER_MIN` | mis. `10` | Opsional (batas login/refresh per IP) |
 | `OPENROUTER_API_KEY` | kunci OpenRouter | Untuk fitur AI |
-| `OPENROUTER_MODEL` | mis. `meta/muse-ember-1.1:free` | Opsional |
+| `OPENROUTER_MODEL` | mis. `z-ai/glm-5.3:free` | Opsional |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Opsional |
 | `APP_URL` | URL publik front-end (dikirim sebagai referer ke OpenRouter) | Opsional |
 | `FRONTEND_URL` | origin front-end, pisahkan koma | Opsional (lapisan tambahan) |

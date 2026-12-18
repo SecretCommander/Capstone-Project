@@ -21,7 +21,7 @@ function getOpenRouterConfig(): OpenRouterConfig {
     process.env.OPENROUTER_BASE_URL?.trim() || 'https://openrouter.ai/api/v1'
   ).replace(/\/+$/, '');
   const model =
-    process.env.OPENROUTER_MODEL?.trim() || 'meta/muse-ember-1.1:free';
+    process.env.OPENROUTER_MODEL?.trim() || 'z-ai/glm-5.3:free';
 
   return { baseUrl, model, apiKey };
 }

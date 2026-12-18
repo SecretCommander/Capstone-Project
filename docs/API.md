@@ -93,7 +93,7 @@ Karena browser memanggil proxy Next.js (same-origin), CORS backend tidak krusial
   "status": "ok",
   "message": "KriyaTrack API, ...",
   "ai_configured": true,
-  "ai_model": "meta/muse-ember-1.1:free",
+  "ai_model": "z-ai/glm-5.3:free",
   "supabase_configured": true,
   "auth_required": false,
   "storage": "supabase"

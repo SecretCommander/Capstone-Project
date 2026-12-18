@@ -131,7 +131,7 @@ async function createServer() {
           process.env.OPENROUTER_API_KEY !== 'MY_OPENROUTER_API_KEY'
       ),
       ai_model:
-        process.env.OPENROUTER_MODEL?.trim() || 'meta/muse-ember-1.1:free',
+        process.env.OPENROUTER_MODEL?.trim() || 'z-ai/glm-5.3:free',
       supabase_configured: isSupabaseConfigured(),
       supabase_client_ok: describeSupabase().valid, // false = SUPABASE_URL/KEY salah format
       auth_required: authRequired,
@@ -507,7 +507,7 @@ async function createServer() {
     });
   });
 
-  // 5. OpenRouter AI Endpoints (server-side only via meta/muse-ember-1.1:free)
+  // 5. OpenRouter AI Endpoints (server-side only via z-ai/glm-5.3:free)
   app.post('/api/v1/ai/analyze-forecast', async (req, res) => {
     try {
       const horizonMonths = Number(req.body?.horizon_months) || 6;
