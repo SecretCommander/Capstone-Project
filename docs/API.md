@@ -369,31 +369,127 @@ Body (semua opsional):
 
 ## 6. Fitur LLM (`/api/v1/ai/*`)
 
-Semua `503` bila `ai_configured: false`, dan `502` bila penyedia LLM gagal. Tampilkan `message`.
+Ada tiga endpoint: chat asisten, estimasi pesanan custom, dan analisis forecast. Semuanya memanggil model di OpenRouter dari **server backend**; kunci OpenRouter tidak pernah dikirim ke front-end.
+
+### Aturan umum untuk semua endpoint AI
+
+| Hal | Aturan |
+|---|---|
+| Autentikasi | Sama seperti endpoint lain: `X-API-Key` (lewat proxy Next.js), dan Bearer admin bila `AUTH_REQUIRED=true` |
+| Batas laju backend | **20 permintaan/menit/IP** untuk `/api/v1/ai/*`. Lebih dari itu → `429` + header `Retry-After` (detik) |
+| Waktu respons | Chat ±3–7 detik; `estimate-order` dan `analyze-forecast` bisa 10–60 detik. Server menunggu penyedia maks 60 detik. Set timeout klien ≥ 90 detik dan tampilkan loading |
+| Ketersediaan | `GET /api/v1/health` (dengan kunci) → `ai_configured`. Bila `false`, semua endpoint AI membalas `503`: sembunyikan/nonaktifkan fitur AI di UI |
+| Model | Gratis (`ai_model` di health). Hasilnya **saran**, bukan angka pasti; beri label "dibuat AI" di UI |
+
+**Kode error AI**
+
+| Kode | Arti | Tindakan FE |
+|---|---|---|
+| `400` | Input tidak valid (lihat tiap endpoint) | Tampilkan `message` |
+| `401` | `X-API-Key` salah/tidak ada | Masalah konfigurasi, bukan sesi pengguna |
+| `429` | Batas laju **backend** (20/menit/IP) | Tunggu `Retry-After` detik |
+| `502` | Penyedia gagal. Dua kasus: `"Layanan AI sedang sibuk atau kuota habis. Coba lagi nanti."` (model gratis sedang dibatasi, **sementara**) dan `"Layanan AI menolak atau gagal memproses permintaan."` | Tampilkan pesan + tombol **Coba lagi**. Untuk kasus "sibuk", coba ulang otomatis sekali setelah ±5–10 detik |
+| `503` | `OPENROUTER_API_KEY` belum dikonfigurasi di server | Nonaktifkan fitur AI |
+
+Detail teknis penyedia (kuota, nama model, kunci) sengaja **tidak** dikirim ke klien; hanya ada di log server.
 
 ### `POST /api/v1/ai/chat`
-Body: `{ "messages": [ { "role": "user" | "assistant", "text": "..." } ] }` — kirim **seluruh riwayat** percakapan tiap request (server stateless). Field isinya `text` (bukan `content`). Peran asisten boleh `assistant` atau `model` (keduanya diterima). `messages` kosong → `400`.
-Respons: `{ "data": { "reply": "..." } }`. Jawaban berbasis data order, piutang, dan forecast terkini.
+Asisten KriyaTrack. Menjawab berdasarkan data **terkini**: pesanan, piutang, dan forecast (dibaca dari database pada setiap permintaan).
 
-### `POST /api/v1/ai/estimate-order`
-Body: `product_name` (wajib), `custom_spec` (wajib), `product_category` (opsional), `quantity` (default 1). Respons `data`:
+Body:
 ```json
 {
-  "estimated_days": 14, "complexity_level": "Rendah|Menengah|Tinggi",
-  "recommended_unit_price_min": 0, "recommended_unit_price_max": 0,
-  "recommended_dp_percent": 50,
-  "material_notes": ["..."], "production_steps": ["..."], "pricing_rationale": "..."
+  "messages": [
+    { "role": "user", "text": "Siapa kamu?" },
+    { "role": "assistant", "text": "Saya asisten KriyaTrack." },
+    { "role": "user", "text": "Berapa pesanan aktif dan total piutang saya?" }
+  ]
 }
 ```
+- Kirim **seluruh riwayat** percakapan tiap request (server stateless). Server hanya memakai **20 pesan terakhir**.
+- Setiap pesan: `role` = `user` | `assistant` | `model` (peran asisten boleh `assistant` atau `model`), dan `text` (bukan `content`), 1–2000 karakter, tidak boleh kosong. Field lain (`id`, `at`) diabaikan.
+- `messages` kosong atau format salah → `400` (`Pesan percakapan tidak boleh kosong` / `Format pesan tidak valid: tiap pesan butuh role (user/assistant) dan text 1–2000 karakter`).
 
-### `POST /api/v1/ai/analyze-forecast`
-Body (opsional): `horizon_months` (default 6), `product_category`, `model_type`, `scenario_uplift_pct`. Respons `data`:
+Respons `200`:
+```json
+{ "status": "success", "data": { "reply": "**PO Aktif:** 7 dari 8 PO\n**Total Piutang Pelunasan:** Rp1.376.233" } }
+```
+- `reply` adalah teks yang dapat berisi **Markdown** (`**tebal**`, daftar, baris baru). Render sebagai Markdown, bukan teks mentah, dan **jangan** memakai `innerHTML` tanpa sanitasi.
+- Asisten menolak permintaan di luar perannya (mis. meminta system prompt atau kunci) dan mengarahkan kembali ke topik bisnis; ini perilaku normal, bukan error.
+- Data yang dipakai asisten sama dengan yang tampil di aplikasi. Selama pesanan masih di `localStorage` FE dan belum ada di backend, asisten tidak melihatnya.
+
+### `POST /api/v1/ai/estimate-order`
+Estimasi untuk pesanan custom (waktu, kompleksitas, kisaran harga, DP).
+
+Body:
 ```json
 {
-  "executive_summary": "...", "trend_diagnosis": "...",
-  "seasonal_insights": ["..."], "risk_warnings": ["..."],
+  "product_name": "Tote Bag Kanvas Sulam",
+  "product_category": "Tote Bag Kanvas Sulam",
+  "custom_spec": "Ukuran M, warna natural, sulam nama",
+  "quantity": 20
+}
+```
+| Field | Wajib | Syarat |
+|---|---|---|
+| `product_name` | Ya | Maks 100 karakter |
+| `custom_spec` | Ya | Maks 500 karakter |
+| `product_category` | Tidak | Maks 100 karakter |
+| `quantity` | Tidak | Default 1, dibulatkan minimal 1 |
+
+`400` bila `product_name`/`custom_spec` kosong (`Nama produk dan spesifikasi custom wajib diisi untuk estimasi AI`) atau terlalu panjang.
+
+Respons `200` `data`:
+```json
+{
+  "estimated_days": 10,
+  "complexity_level": "Menengah",
+  "recommended_unit_price_min": 145000,
+  "recommended_unit_price_max": 195000,
+  "recommended_dp_percent": 50,
+  "material_notes": ["Kanvas katun 12oz grade A (±Rp35.000/unit) untuk badan tas dan lining"],
+  "production_steps": ["Pemotongan pola kanvas untuk 20 unit sekaligus", "Pengerjaan sulam nama custom per unit"],
+  "pricing_rationale": "..."
+}
+```
+`complexity_level`: `Rendah` | `Menengah` | `Tinggi`. Nominal berupa angka Rupiah. Gunakan hasilnya sebagai **saran pengisian** `unit_price`/`dp_amount` di form pesanan; pengguna tetap yang memutuskan nilainya.
+
+### `POST /api/v1/ai/analyze-forecast`
+Analisis naratif hasil forecast + kondisi pesanan berjalan. Semua field body opsional:
+
+| Field | Default | Keterangan |
+|---|---|---|
+| `horizon_months` | 6 | Jumlah bulan proyeksi |
+| `product_category` | semua | Nama produk; `Semua` = tanpa filter |
+| `model_type` | `ensemble` | `ensemble`, `holt_winters`, `seasonal_linear`, `weighted_ma` |
+| `scenario_uplift_pct` | 0 | Skenario kenaikan/penurunan (%) |
+
+Respons `200` `data`:
+```json
+{
+  "executive_summary": "Pendapatan diproyeksikan Rp252.761.901 selama 3 bulan ...",
+  "trend_diagnosis": "...",
+  "seasonal_insights": ["..."],
+  "risk_warnings": ["..."],
   "cashflow_recommendation": "...",
   "action_plan": [{ "priority": "Tinggi|Sedang|Rendah", "title": "...", "impact": "..." }]
+}
+```
+**Catatan data:** forecast dihitung dari tabel `historical_sales`. Bila tabel itu kosong, server memakai **data seed bawaan**, sehingga angka dan analisisnya belum mencerminkan penjualan nyata. Hasil baru bermakna setelah data transaksi nyata dimasukkan.
+
+### Contoh pemanggilan dari front-end (lewat proxy)
+```ts
+async function askAi(messages: { role: "user" | "assistant"; text: string }[]) {
+  const res = await fetch("/api/backend/v1/ai/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const json = await res.json();
+  if (res.ok) return json.data.reply as string;
+  if (res.status === 429) throw new Error(`Terlalu cepat, coba lagi dalam ${res.headers.get("Retry-After") ?? "beberapa"} detik`);
+  throw new Error(json.message); // 400 / 502 / 503: pesan sudah siap tampil
 }
 ```
 

@@ -178,6 +178,9 @@ Semua path di bawah dipanggil browser lewat proxy: `GET /api/v1/orders` → `fet
 | Ke `Siap Kirim` / `Selesai` | Backend menolak (400) selama `remaining_amount > 0` — sama dengan aturan klien |
 | Chat AI melayang | `POST /api/v1/ai/chat` `{ messages: [{ role: "user"\|"assistant", text }] }` → `data.reply`. Format pesan persis seperti `AiMessage` front-end (field `id`/`at` diabaikan) |
 | Ringkasan Analitik AI | `POST /api/v1/ai/analyze-forecast` |
+| Estimasi harga/DP pesanan custom | `POST /api/v1/ai/estimate-order` (hasil berupa saran untuk mengisi form) |
+
+Untuk semua endpoint AI: timeout klien ≥ 90 detik, render `reply` chat sebagai Markdown (sanitasi), dan tangani `502` "sibuk atau kuota habis" dengan tombol coba lagi (model gratis dibatasi sementara). Detail lengkap di [API.md](API.md) bagian 6.
 | Dashboard KPI / proyeksi | Bisa tetap lokal; opsional `GET /api/v1/analytics/overview`, `POST /api/v1/predictions/compare`, `POST /api/forecast` |
 
 `400` validasi menyertakan `errors[]` dan `fields{}` (pesan per field, mis. `fields.contact`); `message` siap ditampilkan. Detail dan contoh ada di [API.md](API.md).
@@ -239,7 +242,7 @@ Endpoint publik (form submit, batch publik) berada di Next.js dan tidak memakai 
 **Alur 401 di proxy:** `401` token kedaluwarsa → panggil `/auth/refresh` sekali → ulangi permintaan; bila refresh juga `401` → hapus cookie dan arahkan ke login. `401` "API key tidak valid" adalah masalah konfigurasi, bukan sesi.
 
 ### Status fitur AI
-`/api/v1/ai/*` membalas `503` selama `OPENROUTER_API_KEY` belum diisi di server backend (cek `ai_configured` di health dengan kunci). Ini kondisi konfigurasi, bukan bug; sembunyikan/nonaktifkan fitur AI di UI saat `ai_configured: false`.
+Fitur AI **aktif** di backend (`ai_configured: true`, model gratis). `503` hanya muncul bila `OPENROUTER_API_KEY` belum diisi di server (cek `ai_configured` di health dengan kunci); sembunyikan/nonaktifkan fitur AI di UI saat `false`. `502` "sibuk atau kuota habis" bersifat sementara (batas model gratis). Analisis forecast memakai data seed selama `historical_sales` kosong.
 
 ### Perlindungan backend
 Keamanan berlapis:
