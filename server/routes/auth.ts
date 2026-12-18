@@ -4,7 +4,7 @@ import { getAuthClient, getSupabase } from '../config/supabase.js';
 import { requireAuth, toPublicUser } from '../middlewares/authMiddleware.js';
 
 const loginSchema = Joi.object({
-  email: Joi.string().trim().email().max(254).required().messages({
+  email: Joi.string().trim().email({ tlds: { allow: false } }).max(254).required().messages({
     'string.email': 'Format email tidak valid',
     'string.empty': 'Email wajib diisi',
     'any.required': 'Email wajib diisi',
