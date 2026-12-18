@@ -35,6 +35,31 @@ export const createOrderSchema = Joi.object({
   shipping_address: Joi.string().trim().max(500).allow('', null).default(''),
 });
 
+export const updateOrderSchema = Joi.object({
+  customer_name: Joi.string().trim().min(2).messages({
+    'string.empty': 'Nama pelanggan tidak boleh kosong',
+    'string.min': 'Nama pelanggan minimal 2 karakter',
+  }),
+  contact: Joi.string().trim().min(5).messages({
+    'string.empty': 'Kontak pelanggan tidak boleh kosong',
+    'string.min': 'Kontak minimal 5 karakter',
+  }),
+  product_name: Joi.string().trim().min(2).messages({
+    'string.empty': 'Nama produk tidak boleh kosong',
+    'string.min': 'Nama produk minimal 2 karakter',
+  }),
+  size: Joi.string().trim().max(50).allow('', null),
+  color: Joi.string().trim().max(50).allow('', null),
+  notes: Joi.string().trim().max(500).allow('', null),
+  quantity: Joi.number().integer().min(1).messages({ 'number.min': 'Kuantitas minimal 1' }),
+  unit_price: Joi.number().positive().messages({
+    'number.positive': 'Harga satuan harus lebih dari 0',
+  }),
+  shipping_address: Joi.string().trim().max(500).allow('', null),
+})
+  .min(1)
+  .messages({ 'object.min': 'Sertakan minimal satu field yang diubah' });
+
 export const updateStatusSchema = Joi.object({
   status: Joi.string()
     .valid('DP', 'Produksi', 'Pelunasan', 'Siap Kirim', 'Selesai')

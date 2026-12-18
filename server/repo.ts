@@ -43,6 +43,18 @@ export interface UpdateStatusInput {
   note?: string | null;
 }
 
+export interface EditOrderInput {
+  customer_name?: string;
+  contact?: string;
+  product_name?: string;
+  size?: string | null;
+  color?: string | null;
+  notes?: string | null;
+  quantity?: number;
+  unit_price?: number;
+  shipping_address?: string | null;
+}
+
 export type UpdateResult = { error?: string; statusCode?: number; data?: OrderRecord };
 
 export interface NewPredictionLog {
@@ -63,6 +75,8 @@ export interface Repo {
   getStatusLogs(orderIds: string[]): Promise<Record<string, OrderStatusLog[]>>;
   createOrder(input: NewOrderInput): Promise<OrderRecord>;
   updateOrderStatus(id: string, input: UpdateStatusInput): Promise<UpdateResult>;
+  updateOrder(id: string, patch: EditOrderInput): Promise<UpdateResult>;
+  deleteOrder(id: string, force?: boolean): Promise<{ error?: string; statusCode?: number }>;
   getHistoricalSales(): Promise<HistoricalSaleRecord[]>;
   addHistoricalSale(input: {
     period: string;
@@ -160,6 +174,59 @@ function evaluateStatusUpdate(
   return { newRemaining };
 }
 
+/**
+ * Validasi edit detail pesanan. Total dihitung ulang; jumlah yang sudah dibayar
+ * (total lama - sisa lama) dipertahankan, sisa = total baru - sudah dibayar.
+ */
+function evaluateOrderEdit(
+  existing: OrderRecord,
+  patch: EditOrderInput
+):
+  | { error: string; statusCode: number }
+  | { fields: Record<string, unknown>; newRemaining: number; newTotal: number } {
+  if (existing.status === 'Selesai') {
+    return { statusCode: 409, error: 'Pesanan berstatus Selesai tidak dapat diubah' };
+  }
+  const cur = parseSpec(existing.custom_spec);
+  const quantity = patch.quantity ?? Number(existing.quantity);
+  const unitPrice = patch.unit_price ?? Number(existing.unit_price);
+  const newTotal = quantity * unitPrice;
+  const paid = Math.max(0, Number(existing.total_price) - Number(existing.remaining_amount));
+  if (newTotal < paid) {
+    return {
+      statusCode: 400,
+      error: `Total baru (${rupiah(newTotal)}) lebih kecil dari yang sudah dibayar (${rupiah(paid)})`,
+    };
+  }
+  const newRemaining = newTotal - paid;
+  if (existing.status === 'Siap Kirim' && newRemaining > 0) {
+    return {
+      statusCode: 400,
+      error: `Perubahan ditolak: pesanan Siap Kirim harus lunas (sisa jadi ${rupiah(newRemaining)})`,
+    };
+  }
+  const specTouched =
+    patch.size !== undefined || patch.color !== undefined || patch.notes !== undefined;
+  const fields: Record<string, unknown> = {
+    quantity,
+    unit_price: unitPrice,
+    total_price: newTotal,
+    remaining_amount: newRemaining,
+  };
+  if (patch.customer_name !== undefined) fields.customer_name = patch.customer_name;
+  if (patch.contact !== undefined) fields.contact = patch.contact;
+  if (patch.product_name !== undefined) fields.product_name = patch.product_name;
+  if (patch.shipping_address !== undefined) fields.shipping_address = patch.shipping_address ?? '';
+  if (specTouched) {
+    fields.custom_spec = buildSpec({
+      size: patch.size !== undefined ? patch.size : cur.size,
+      color: patch.color !== undefined ? patch.color : cur.color,
+      notes: patch.notes !== undefined ? patch.notes : cur.notes,
+    });
+  }
+  return { fields, newRemaining, newTotal };
+}
+
 // ---------------------------------------------------------------------------
 // Implementasi in-memory (membungkus store lama)
 // ---------------------------------------------------------------------------
@@ -200,6 +267,44 @@ const memoryRepo: Repo = {
     if ('error' in check) return check;
     const res = store.updateOrderStatus(id, input);
     return res.data ? { data: enrich(res.data) } : res;
+  },
+  async updateOrder(id, patch) {
+    const idx = store.orders.findIndex((o) => o.id === id);
+    if (idx < 0) return { error: 'Pesanan tidak ditemukan', statusCode: 404 };
+    const existing = store.orders[idx];
+    const check = evaluateOrderEdit(existing, patch);
+    if ('error' in check) return check;
+    const updated: OrderRecord = {
+      ...existing,
+      ...(check.fields as Partial<OrderRecord>),
+      product_category: patch.product_name
+        ? categorize(patch.product_name)
+        : existing.product_category,
+      updated_at: new Date().toISOString(),
+    };
+    store.orders[idx] = updated;
+    store.orderLogs.push({
+      id: `log-${crypto.randomUUID().slice(0, 8)}`,
+      order_id: id,
+      old_status: existing.status,
+      new_status: existing.status,
+      note: 'Detail pesanan diubah',
+      created_at: updated.updated_at,
+    });
+    return { data: enrich(updated) };
+  },
+  async deleteOrder(id, force = false) {
+    const idx = store.orders.findIndex((o) => o.id === id);
+    if (idx < 0) return { error: 'Pesanan tidak ditemukan', statusCode: 404 };
+    if (store.orders[idx].status === 'Selesai' && !force) {
+      return {
+        statusCode: 409,
+        error: 'Pesanan Selesai tidak dihapus tanpa ?force=true (arsip penjualan)',
+      };
+    }
+    store.orders.splice(idx, 1);
+    store.orderLogs = store.orderLogs.filter((l) => l.order_id !== id);
+    return {};
   },
   async getHistoricalSales() {
     return store.historicalSales;
@@ -406,6 +511,72 @@ const supabaseRepo: Repo = {
     if (logErr) console.error('[repo.updateOrderStatus] log status gagal:', logErr.message);
 
     return { data: toOrder(updated) };
+  },
+
+  async updateOrder(id, patch) {
+    const { data: existing, error: fetchErr } = await db()
+      .from('orders')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    if (fetchErr || !existing) return { error: 'Pesanan tidak ditemukan', statusCode: 404 };
+
+    const check = evaluateOrderEdit(toOrder(existing), patch);
+    if ('error' in check) return check;
+
+    const update: Record<string, unknown> = {
+      ...check.fields,
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.product_name && (await hasCategoryColumn())) {
+      update.product_category = categorize(patch.product_name);
+    }
+    const { data: updated, error: updErr } = await db()
+      .from('orders')
+      .update(update)
+      .eq('id', id)
+      .select()
+      .single();
+    if (updErr || !updated) {
+      console.error('[repo.updateOrder] update gagal:', updErr?.message);
+      return { error: 'Gagal memperbarui pesanan', statusCode: 500 };
+    }
+    const { error: logErr } = await db().from('order_status_logs').insert([
+      {
+        order_id: id,
+        old_status: existing.status,
+        new_status: existing.status,
+        note: 'Detail pesanan diubah',
+      },
+    ]);
+    if (logErr) console.error('[repo.updateOrder] log gagal:', logErr.message);
+    return { data: toOrder(updated) };
+  },
+
+  async deleteOrder(id, force = false) {
+    const { data: existing, error: fetchErr } = await db()
+      .from('orders')
+      .select('id,status')
+      .eq('id', id)
+      .maybeSingle();
+    if (fetchErr || !existing) return { error: 'Pesanan tidak ditemukan', statusCode: 404 };
+    if (existing.status === 'Selesai' && !force) {
+      return {
+        statusCode: 409,
+        error: 'Pesanan Selesai tidak dihapus tanpa ?force=true (arsip penjualan)',
+      };
+    }
+    const { error: logErr } = await db().from('order_status_logs').delete().eq('order_id', id);
+    if (logErr) {
+      console.error('[repo.deleteOrder] hapus log gagal:', logErr.message);
+      return { error: 'Gagal menghapus pesanan', statusCode: 500 };
+    }
+    const { error: delErr } = await db().from('orders').delete().eq('id', id);
+    if (delErr) {
+      console.error('[repo.deleteOrder] hapus order gagal:', delErr.message);
+      return { error: 'Gagal menghapus pesanan', statusCode: 500 };
+    }
+    return {};
   },
 
   async getHistoricalSales() {

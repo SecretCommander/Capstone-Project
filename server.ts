@@ -25,11 +25,22 @@ import {
 import type { ForecastModelId, OrderStatus } from './server/types.ts';
 import {
   createOrderSchema,
+  updateOrderSchema,
   getOrdersQuerySchema,
   historicalSaleSchema,
   predictRevenueSchema,
   updateStatusSchema,
 } from './server/validation.ts';
+
+/** Pemetaan error Joi -> { namaField: pesan } agar front-end bisa menandai input. */
+function fieldErrors(error: { details: Array<{ path: Array<string | number>; message: string }> }) {
+  const out: Record<string, string> = {};
+  for (const d of error.details) {
+    const key = d.path.length ? String(d.path[0]) : '_';
+    if (!(key in out)) out[key] = d.message;
+  }
+  return out;
+}
 
 // Teks bebas dari pelanggan masuk ke prompt LLM: ratakan baris & batasi panjang.
 const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -128,6 +139,7 @@ async function createServer() {
         status: 'fail',
         message: 'Input pesanan tidak valid',
         errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
       });
     }
 
@@ -160,6 +172,7 @@ async function createServer() {
         status: 'fail',
         message: 'Parameter pencarian tidak valid',
         errors: queryError.details.map((d) => d.message),
+        fields: fieldErrors(queryError),
       });
     }
     const { status, search } = filters;
@@ -202,6 +215,7 @@ async function createServer() {
         status: 'fail',
         message: 'Input perubahan status tidak valid',
         errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
       });
     }
 
@@ -223,6 +237,40 @@ async function createServer() {
       message: 'Status pesanan berhasil diperbarui',
       data: result.data,
     });
+  });
+
+  app.patch('/api/v1/orders/:id', async (req, res) => {
+    const { error, value } = updateOrderSchema.validate(req.body, { abortEarly: false });
+    if (error) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Input perubahan pesanan tidak valid',
+        errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
+      });
+    }
+    const result = await repo.updateOrder(req.params.id, value);
+    if (result.error) {
+      return res
+        .status(result.statusCode || 400)
+        .json({ status: 'fail', message: result.error });
+    }
+    return res.json({
+      status: 'success',
+      message: 'Pesanan berhasil diperbarui',
+      data: result.data,
+    });
+  });
+
+  app.delete('/api/v1/orders/:id', async (req, res) => {
+    const force = req.query.force === 'true';
+    const result = await repo.deleteOrder(req.params.id, force);
+    if (result.error) {
+      return res
+        .status(result.statusCode || 400)
+        .json({ status: 'fail', message: result.error });
+    }
+    return res.json({ status: 'success', message: 'Pesanan berhasil dihapus' });
   });
 
   // 3. Analytics & Historical Sales
@@ -335,6 +383,7 @@ async function createServer() {
         status: 'fail',
         message: 'Input data historis tidak valid',
         errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
       });
     }
     const created = await repo.addHistoricalSale(value);
@@ -355,6 +404,7 @@ async function createServer() {
         status: 'fail',
         message: 'Parameter prediksi tidak valid',
         errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
       });
     }
 
@@ -389,6 +439,7 @@ async function createServer() {
         status: 'fail',
         message: 'Parameter prediksi tidak valid',
         errors: error.details.map((d) => d.message),
+        fields: fieldErrors(error),
       });
     }
 

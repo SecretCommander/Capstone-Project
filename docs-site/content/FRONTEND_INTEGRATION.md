@@ -171,6 +171,8 @@ Semua path di bawah dipanggil browser lewat proxy: `GET /api/v1/orders` → `fet
 | `/pesanan`, `/riwayat`, `/pelacakan` (daftar) | `GET /api/v1/orders?include=history` — satu panggilan sudah membawa riwayat untuk alert umur pesanan. Filter tanggal, urutan, paginasi, dan pemisahan aktif/selesai (`status === "Selesai"`) tetap di klien |
 | `/pelacakan/[id]` | `GET /api/v1/orders/:id` |
 | `/pesanan/baru` | `POST /api/v1/orders` — **satu request per kartu item** |
+| Edit detail pesanan | `PATCH /api/v1/orders/:id` (field camelCase → snake_case seperti tabel pemetaan; hanya kirim yang berubah) |
+| Hapus / batalkan pesanan | `DELETE /api/v1/orders/:id` (tambah `?force=true` bila status `Selesai`) |
 | Maju status | `PATCH /api/v1/orders/:id/status` `{ "status": "<berikutnya>" }` |
 | Catat pelunasan / isi nominal DP | `PATCH .../status` `{ "status": <status saat ini>, "additional_payment": N }` (status sama diizinkan). Setelah sukses, `paid_amount` bertambah N |
 | Ke `Siap Kirim` / `Selesai` | Backend menolak (400) selama `remaining_amount > 0` — sama dengan aturan klien |
@@ -178,18 +180,48 @@ Semua path di bawah dipanggil browser lewat proxy: `GET /api/v1/orders` → `fet
 | Ringkasan Analitik AI | `POST /api/v1/ai/analyze-forecast` |
 | Dashboard KPI / proyeksi | Bisa tetap lokal; opsional `GET /api/v1/analytics/overview`, `POST /api/v1/predictions/compare`, `POST /api/forecast` |
 
-`400` menyertakan `errors[]` per pelanggaran; `message` siap ditampilkan.
+`400` validasi menyertakan `errors[]` dan `fields{}` (pesan per field, mis. `fields.contact`); `message` siap ditampilkan. Detail dan contoh ada di [API.md](API.md).
 
 ---
 
 ## 4. Catatan penting & risiko
 
 ### Batch Open PO dan form publik (di luar backend)
+**Kontrak: backend tidak memiliki endpoint batch/submission, dan itu disengaja.** Daftar batch, detail batch (slug), CRUD admin batch (create/update/delete/publish/close) beserta struktur products/sizes/colors/fields, serta penerimaan form publik adalah tanggung jawab Route Handler Next.js (`/api/batches`, `/api/submissions`, `/api/submissions/ack`) yang menyimpan ke Supabase dari Next.js. Backend hanya menjadi sumber kebenaran **pesanan**.
+
+Jembatan ke backend: setelah submission divalidasi di Next.js, kirim **satu `POST /api/v1/orders` per item** (server-side lewat `backendFetch`):
+
+| Payload form publik | Body `POST /api/v1/orders` |
+|---|---|
+| `customerName` | `customer_name` |
+| `contact` | `contact` |
+| `shippingAddress` (atau `notes` bila alamat tidak ada) | `shipping_address` |
+| `product` | `product_name` |
+| `size` · `color` | `size`, `color` (server menyusun `variant`) |
+| `quantity` | `quantity` |
+| `unitPrice` | `unit_price` |
+| `dp` | `dp_amount` (0 bila belum bayar) |
+| `notes` | `notes` |
+| `batchSlug` / jawaban batch | **tidak ada kolom**; simpan di Supabase sisi Next.js, atau tulis ke `notes` (mis. `"[batch: po-januari] ..."`) bila perlu terlihat di backend |
+
+Respons `201` memberi `id` dan `order_code`; simpan `id` itu pada submission sebagai tanda "sudah diimpor" (padanan `ack`) agar tidak terkirim dua kali. Backend tidak punya idempotency key: pencegahan duplikat adalah tugas Next.js.
+
+Bila kelak tim ingin batch/submission dipindah ke backend, itu butuh tabel Supabase baru dan endpoint baru; bukan bagian kontrak saat ini.
+
 Karena disimpan di Supabase dari Next.js, **pesanan hasil form publik tidak otomatis ada di backend** kecuali Next.js meneruskannya. Pilih salah satu agar chat AI dan analitik backend melihat semua pesanan:
 - Saat pengajuan masuk (`POST /api/submissions`), Route Handler Next.js **juga memanggil** `backendFetch("/api/v1/orders", { method: "POST", body })` (DP 0; endpoint publik ini aman karena kunci hanya ada di server), **atau**
 - Next.js menulis pengajuan ke tabel `orders` Supabase yang sama dengan format yang diharapkan backend (`status: 'DP'`, `custom_spec` format `"<Size> · <Warna> | <Catatan>"`).
 
 Opsi pertama lebih aman karena aturan bisnis tetap lewat satu pintu. Jika tidak dilakukan, data pesanan publik hanya hidup di sisi Next.js.
+
+### Kontrak autentikasi/admin
+- **Backend tidak punya login admin/session.** Satu-satunya kredensial adalah header `X-API-Key` (server-ke-server). Tidak ada endpoint login, token pengguna, atau peran.
+- **Login admin sepenuhnya di Next.js** (cookie sesi). Proxy `/api/backend/[...path]` wajib menolak (`401`) permintaan tanpa sesi sebelum meneruskan ke backend.
+- Semua endpoint pesanan/analitik/AI di backend dianggap "admin"; endpoint form publik harus ada di Next.js, **bukan** meneruskan kunci ke browser.
+- `401` dari backend = kunci salah/hilang (konfigurasi), bukan "sesi habis"; jangan arahkan pengguna ke halaman login karenanya.
+
+### Status fitur AI
+`/api/v1/ai/*` membalas `503` selama `OPENROUTER_API_KEY` belum diisi di server backend (cek `ai_configured` di health dengan kunci). Ini kondisi konfigurasi, bukan bug; sembunyikan/nonaktifkan fitur AI di UI saat `ai_configured: false`.
 
 ### Perlindungan backend (login mengikuti front-end)
 Cookie sesi front-end hanya dapat diverifikasi oleh Next.js, bukan backend. Karena itu keamanan dibagi dua:

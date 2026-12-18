@@ -9,11 +9,11 @@ Format: JSON (`Content-Type: application/json`). Semua teks pesan dalam Bahasa I
 | Kondisi | `status` | Isi |
 |---|---|---|
 | Sukses | `"success"` | `data` (+ `count` untuk daftar, `message` untuk aksi tulis) |
-| Input salah / aturan bisnis ditolak | `"fail"` | `message`, kadang `errors: string[]` |
+| Input salah / aturan bisnis ditolak | `"fail"` | `message`; untuk validasi input juga `errors: string[]` dan `fields: { namaField: pesan }` |
 | Error server / layanan eksternal | `"error"` | `message` |
 
 ### Kode HTTP
-`200` OK · `201` dibuat · `400` input tidak valid / aturan bisnis ditolak · `401` token tidak ada/tidak valid · `403` akun bukan pemilik · `404` tidak ditemukan · `500` error server · `502` layanan LLM gagal · `503` LLM belum dikonfigurasi
+`200` OK · `201` dibuat · `400` input tidak valid / aturan bisnis ditolak · `401` token tidak ada/tidak valid · `403` akun bukan pemilik · `404` tidak ditemukan · `409` konflik keadaan (mis. edit/hapus pesanan `Selesai`) · `500` error server · `502` layanan LLM gagal · `503` LLM belum dikonfigurasi
 
 ### Autentikasi
 Backend dilindungi **API key server-ke-server**, bukan login pengguna (login ada di Next.js):
@@ -124,7 +124,53 @@ Body:
 | `dp_amount` | number | opsional, ≥ 0, default 0, **tidak boleh > quantity × unit_price** |
 | `shipping_address` | string | opsional (boleh kosong), maks 500 |
 
-`201` → `data` = `Order` (status awal `DP`). `400` → `errors: string[]` berisi semua pelanggaran (tampilkan per field).
+`201` → `data` = `Order` (status awal `DP`, `order_code` dibuat server berformat `PO-YYYYMMDD-XXXX`, XXXX = 4 karakter acak A–Z/0–9).
+
+**Contoh gagal (`400`)** — `fields` berisi satu pesan per field (untuk menandai input), `errors` berisi semua pesan:
+```json
+// POST /api/v1/orders  { "customer_name": "R", "quantity": 0, "unit_price": 150000 }
+{
+  "status": "fail",
+  "message": "Input pesanan tidak valid",
+  "errors": ["\"customer_name\" length must be at least 2 characters long", "Kontak pelanggan wajib diisi", "Nama produk wajib diisi", "Kuantitas minimal 1"],
+  "fields": {
+    "customer_name": "\"customer_name\" length must be at least 2 characters long",
+    "contact": "Kontak pelanggan wajib diisi",
+    "product_name": "Nama produk wajib diisi",
+    "quantity": "Kuantitas minimal 1"
+  }
+}
+```
+Pelanggaran aturan bisnis (bukan validasi field) hanya mengembalikan `message` tanpa `fields`, mis. `Nominal DP tidak boleh melebihi total harga pesanan`.
+
+### `PATCH /api/v1/orders/:id` — edit detail pesanan
+Semua field opsional, **minimal satu**. Yang tidak dikirim tidak berubah.
+
+| Field | Tipe | Aturan |
+|---|---|---|
+| `customer_name` | string | min 2 |
+| `contact` | string | min 5 |
+| `product_name` | string | min 2 (kategori ikut berubah) |
+| `size`, `color` | string | maks 50; `""` mengosongkan |
+| `notes` | string | maks 500 |
+| `quantity` | integer | ≥ 1 |
+| `unit_price` | number | > 0 |
+| `shipping_address` | string | maks 500, boleh kosong |
+
+Aturan:
+- `total_price` dihitung ulang (`quantity × unit_price`). `paid_amount` **dipertahankan**; `remaining_amount = total baru − paid_amount`.
+- `400` bila total baru < `paid_amount` (mis. `Total baru (Rp1) lebih kecil dari yang sudah dibayar (Rp2.000.000)`).
+- `400` bila pesanan `Siap Kirim` dan perubahan membuat sisa > 0 (pesanan Siap Kirim harus tetap lunas).
+- `409` bila status `Selesai` (`Pesanan berstatus Selesai tidak dapat diubah`).
+- Status **tidak** diubah di sini (pakai `/status`). `dp_amount` tidak dapat diedit.
+- Setiap edit menambah satu baris riwayat (`old_status = new_status`, `note: "Detail pesanan diubah"`).
+
+`200` → `data` = `Order` terbaru. `404` bila tidak ada.
+
+### `DELETE /api/v1/orders/:id` — hapus pesanan
+Menghapus pesanan beserta riwayat statusnya (permanen, tidak ada soft-delete/"cancel" terpisah; pembatalan = hapus).
+- `409` bila status `Selesai` kecuali ditambah `?force=true` (data `Selesai` dianggap arsip penjualan; gunakan konfirmasi di UI).
+- `200` → `{ "status": "success", "message": "Pesanan berhasil dihapus" }`. `404` bila tidak ada.
 
 ### `PATCH /api/v1/orders/:id/status`
 Body: `{ "status": "Produksi", "additional_payment": 0, "note": "opsional" }`
@@ -136,8 +182,29 @@ Body: `{ "status": "Produksi", "additional_payment": 0, "note": "opsional" }`
   - `additional_payment` melebihi `remaining_amount`,
   - ke `Siap Kirim` atau `Selesai` selama `remaining_amount` masih > 0.
 - Boleh tetap di status yang sama (untuk mencatat pembayaran).
+- Setiap pemanggilan menambah satu baris `status_logs`; bila ada pembayaran, `note` memuat `(pembayaran Rp...)`.
+- Maju lompat (mis. `DP` → `Siap Kirim`) **diizinkan** selama sisa = 0; hanya mundur yang ditolak.
+
+Contoh gagal (`400`, hanya `message`):
+```json
+{ "status": "fail", "message": "Status Siap Kirim ditolak karena sisa pembayaran masih Rp1.000.000" }
+```
+Pesan lain: `Status tidak boleh mundur dari Produksi ke DP` · `Pembayaran melebihi sisa tagihan (sisa Rp...)`.
 
 `200` → `data` = `Order` terbaru. `404` jika order tidak ada.
+
+---
+
+### Ringkasan aturan bisnis
+| Aturan | Perilaku |
+|---|---|
+| Urutan status | `DP → Produksi → Pelunasan → Siap Kirim → Selesai`; tidak boleh mundur, boleh lompat maju, boleh tetap |
+| Lunas | `remaining_amount = 0` wajib untuk `Siap Kirim` dan `Selesai` |
+| Pembayaran | `additional_payment` ≤ `remaining_amount`; DP awal (`dp_amount`) ≤ total |
+| Kode order | `PO-YYYYMMDD-XXXX`, dibuat server, unik (retry bila bentrok) |
+| Id tidak ditemukan / bukan UUID | `404` `{ "status":"fail", "message":"Pesanan tidak ditemukan" }` |
+| Edit/hapus `Selesai` | `409` (hapus boleh dengan `?force=true`) |
+| Pembatalan | Tidak ada status `Batal`; gunakan `DELETE` |
 
 ---
 
