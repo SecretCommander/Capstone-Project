@@ -220,6 +220,24 @@ Opsi pertama lebih aman karena aturan bisnis tetap lewat satu pintu. Jika tidak 
 - Semua endpoint pesanan/analitik/AI di backend dianggap "admin"; endpoint form publik harus ada di Next.js, **bukan** meneruskan kunci ke browser.
 - `401` dari backend = kunci salah/hilang (konfigurasi), bukan "sesi habis"; jangan arahkan pengguna ke halaman login karenanya.
 
+### Akun tes untuk login front-end
+Login ada di Next.js. Kredensial **tidak** disimpan di repo: email dan hash sandi dipasang sebagai environment variable server (tanpa prefix `NEXT_PUBLIC_`), dan diberikan lewat pesan privat.
+
+- `TEST_USER_EMAIL` — email akun tes
+- `TEST_USER_PASSWORD_HASH` — format `scrypt$N$r$p$<salt base64>$<hash base64>`
+
+```ts
+import { scryptSync, timingSafeEqual } from "node:crypto";
+
+export function verifyPassword(input: string, stored: string) {
+  const [, N, r, p, salt, hash] = stored.split("$");
+  const calc = scryptSync(input, Buffer.from(salt, "base64"), 64, { N: +N, r: +r, p: +p });
+  const expected = Buffer.from(hash, "base64");
+  return calc.length === expected.length && timingSafeEqual(calc, expected);
+}
+```
+Setelah cocok, buat sesi seperti login yang ada. Hapus akun tes sebelum produksi dan ganti dengan akun pemilik, juga dengan hash.
+
 ### Status fitur AI
 `/api/v1/ai/*` membalas `503` selama `OPENROUTER_API_KEY` belum diisi di server backend (cek `ai_configured` di health dengan kunci). Ini kondisi konfigurasi, bukan bug; sembunyikan/nonaktifkan fitur AI di UI saat `ai_configured: false`.
 
