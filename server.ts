@@ -15,7 +15,8 @@ import {
 } from './server/forecastingLab.ts';
 import { repo } from './server/repo.ts';
 import { describeSupabase, isSupabaseConfigured } from './server/config/supabase.js';
-import { requireAuth } from './server/middlewares/authMiddleware.js';
+import { requireAdmin } from './server/middlewares/authMiddleware.js';
+import { registerAuthRoutes } from './server/routes/auth.ts';
 import {
   MIN_API_KEY_LENGTH,
   hasValidApiKey,
@@ -61,7 +62,7 @@ async function createServer() {
   // Perlindungan akses. Tiga lapis (bisa dipakai bersamaan):
   //  1. API_KEY       : hanya server Next.js (pembawa header X-API-Key) yang boleh
   //                     memanggil backend. Model "login di front-end".
-  //  2. AUTH_REQUIRED : wajib Bearer token Supabase (bila suatu saat login Supabase dipakai).
+  //  2. AUTH_REQUIRED : wajib Bearer token Supabase DAN peran admin (login lewat /api/v1/auth/login).
   //  3. Rate limit    : membatasi penyalahgunaan & biaya LLM.
   // /api/v1/health tetap publik (hanya status minimal tanpa kunci).
   // ------------------------------------------------------------------------
@@ -104,7 +105,17 @@ async function createServer() {
   app.use(PROTECTED, rateLimit(generalLimit));
   app.use(['/api/v1/ai', '/api/forecast/analyze'], rateLimit(aiLimit, 'permintaan AI'));
   if (apiKey) app.use(PROTECTED, requireApiKey(apiKey));
-  if (authRequired) app.use(PROTECTED, requireAuth);
+  if (authRequired) app.use(PROTECTED, requireAdmin);
+
+  // Endpoint auth: API key + pembatas laju ketat (anti tebak password).
+  const authLimit = Number(process.env.AUTH_RATE_LIMIT_PER_MIN) || 10;
+  app.use('/api/v1/auth', rateLimit(generalLimit));
+  app.use(
+    ['/api/v1/auth/login', '/api/v1/auth/refresh'],
+    rateLimit(authLimit, 'percobaan autentikasi')
+  );
+  if (apiKey) app.use('/api/v1/auth', requireApiKey(apiKey));
+  registerAuthRoutes(app);
 
   // 1. Health Check (preserving original contract)
   app.get('/api/v1/health', (req, res) => {

@@ -41,6 +41,27 @@ export const getSupabase = () => {
   return client;
 };
 
+/**
+ * Klien KHUSUS autentikasi (login/refresh), dibuat baru tiap panggilan dan tanpa sesi tersimpan.
+ * JANGAN memakai klien data (getSupabase) untuk signInWithPassword: sesi pengguna akan
+ * menimpa kunci service-role dan mengubah hak akses seluruh query data.
+ * Memakai SUPABASE_ANON_KEY bila ada, jika tidak jatuh ke service-role key.
+ */
+export const getAuthClient = () => {
+  if (!isSupabaseConfigured()) return null;
+  try {
+    const key =
+      normalizeSupabaseKey(process.env.SUPABASE_ANON_KEY) ||
+      normalizeSupabaseKey(process.env.SUPABASE_SERVICE_ROLE_KEY);
+    return createClient(normalizeSupabaseUrl(process.env.SUPABASE_URL), key, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+  } catch (err) {
+    console.error('[supabase] Gagal membuat klien auth:', err instanceof Error ? err.message : err);
+    return null;
+  }
+};
+
 /** Ringkasan aman (tanpa rahasia) untuk log start-up & health. */
 export const describeSupabase = () => {
   if (!isSupabaseConfigured()) return { configured: false, valid: false, host: null };

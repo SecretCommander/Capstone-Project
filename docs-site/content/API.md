@@ -13,7 +13,7 @@ Format: JSON (`Content-Type: application/json`). Semua teks pesan dalam Bahasa I
 | Error server / layanan eksternal | `"error"` | `message` |
 
 ### Kode HTTP
-`200` OK · `201` dibuat · `400` input tidak valid / aturan bisnis ditolak · `401` token tidak ada/tidak valid · `403` akun bukan pemilik · `404` tidak ditemukan · `409` konflik keadaan (mis. edit/hapus pesanan `Selesai`) · `500` error server · `502` layanan LLM gagal · `503` LLM belum dikonfigurasi
+`200` OK · `201` dibuat · `400` input tidak valid / aturan bisnis ditolak · `401` token/API key tidak ada atau tidak valid · `403` akun bukan admin · `404` tidak ditemukan · `409` konflik keadaan (mis. edit/hapus pesanan `Selesai`) · `500` error server · `502` layanan LLM gagal · `503` LLM belum dikonfigurasi
 
 ### Autentikasi
 Backend dilindungi **API key server-ke-server**, bukan login pengguna (login ada di Next.js):
@@ -21,7 +21,58 @@ Backend dilindungi **API key server-ke-server**, bukan login pengguna (login ada
 - Setiap endpoint kecuali `/api/v1/health` wajib header `X-API-Key: <kunci>`. Tanpa/salah kunci → `401`.
 - Kunci hanya boleh ada di **server** Next.js (`BACKEND_API_KEY`). **Browser tidak pernah memanggil backend langsung**; browser memanggil proxy Next.js (`/api/backend/...`) yang menyisipkan kunci. Lihat [FRONTEND_INTEGRATION.md](FRONTEND_INTEGRATION.md).
 - `429` = terlalu banyak permintaan (umum 120/menit/IP, endpoint AI 20/menit/IP); baca header `Retry-After`.
-- Mode alternatif `AUTH_REQUIRED=true` (Bearer token Supabase) tersedia bila kelak memakai Supabase Auth; dapat digabung dengan API key.
+- Login pengguna tersedia lewat Supabase Auth (bagian 1b). Bila server menyalakan `AUTH_REQUIRED=true`, endpoint orders/analytics/predictions/ai/forecast **juga** wajib `Authorization: Bearer <access_token>` milik akun **admin** (di atas `X-API-Key`).
+
+### 1b. Autentikasi pengguna (Supabase Auth)
+
+Semua endpoint `/api/v1/auth/*` tetap wajib `X-API-Key` (dipanggil dari server Next.js) dan dibatasi laju: login/refresh **10/menit/IP** (`429` + `Retry-After`), lainnya 120/menit. Tanpa Supabase terkonfigurasi di server → `503`.
+
+**Peran.** `admin` bila `app_metadata.role = "admin"` di Supabase Auth (tidak bisa diubah pengguna sendiri), atau email ada di `ADMIN_EMAILS`/`OWNER_EMAIL`. Selain itu `user`. Akun dibuat dengan `node scripts/create-user.mjs <email> [password] [--role=admin|user]`.
+
+#### `POST /api/v1/auth/login`
+```json
+// request
+{ "email": "pemilik@contoh.com", "password": "rahasia123" }
+// 200
+{
+  "status": "success",
+  "message": "Login berhasil",
+  "data": {
+    "access_token": "eyJhbGciOi...",
+    "refresh_token": "v1.abc...",
+    "token_type": "bearer",
+    "expires_in": 3600,
+    "expires_at": 1766040000,
+    "user": { "id": "uuid", "email": "pemilik@contoh.com", "role": "admin" }
+  }
+}
+```
+| Kode | Penyebab | Body |
+|---|---|---|
+| `400` | email/password kosong atau format salah | `message`, `errors[]`, `fields{email,password}` |
+| `401` | email tidak dikenal **atau** password salah (sengaja tidak dibedakan) | `{"status":"fail","message":"Email atau password salah"}` |
+| `429` | terlalu banyak percobaan | `Retry-After` |
+| `502` | layanan Supabase Auth gagal | `{"status":"error",...}` |
+| `503` | Supabase belum dikonfigurasi | `{"status":"error",...}` |
+
+#### `POST /api/v1/auth/refresh`
+Request `{ "refresh_token": "v1.abc..." }` → `200` dengan `data` sama seperti login (**refresh token ikut berganti; simpan yang baru**). `401` bila refresh token tidak valid/kedaluwarsa → arahkan ke login. `400` bila kosong.
+
+#### `GET /api/v1/auth/me`
+Header `Authorization: Bearer <access_token>` → `200 { "status":"success", "data": { "id", "email", "role" } }`. `401` token tidak ada/tidak valid/kedaluwarsa.
+
+#### `POST /api/v1/auth/logout`
+Header Bearer → `200 { "status":"success", "message":"Logout berhasil" }`; sesi tersebut dicabut di Supabase sehingga token itu tidak lagi diterima. `401` bila token tidak valid.
+
+#### Aturan 401 vs 403 pada endpoint admin (saat `AUTH_REQUIRED=true`)
+| Kode | Arti | Tindakan FE |
+|---|---|---|
+| `401` `Token autentikasi tidak ditemukan ...` | header `Authorization` tidak ada | arahkan ke login |
+| `401` `Token tidak valid atau sudah kedaluwarsa` | token salah/habis | coba `/auth/refresh` sekali; gagal → login |
+| `401` `Akses ditolak: API key tidak valid atau tidak ada` | konfigurasi server (`X-API-Key`), **bukan** sesi pengguna | jangan arahkan ke login; periksa `BACKEND_API_KEY` |
+| `403` `Akun ini tidak memiliki akses admin` | login sah tetapi peran `user` | tampilkan "tidak punya akses" |
+
+Endpoint publik (form submit, batch publik) berada di Next.js dan tidak memakai token ini.
 
 ### CORS
 Karena browser memanggil proxy Next.js (same-origin), CORS backend tidak krusial. `FRONTEND_URL` tetap sebaiknya diisi sebagai lapisan tambahan.

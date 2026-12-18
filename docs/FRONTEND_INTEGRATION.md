@@ -215,28 +215,22 @@ Karena disimpan di Supabase dari Next.js, **pesanan hasil form publik tidak otom
 Opsi pertama lebih aman karena aturan bisnis tetap lewat satu pintu. Jika tidak dilakukan, data pesanan publik hanya hidup di sisi Next.js.
 
 ### Kontrak autentikasi/admin
-- **Backend tidak punya login admin/session.** Satu-satunya kredensial adalah header `X-API-Key` (server-ke-server). Tidak ada endpoint login, token pengguna, atau peran.
-- **Login admin sepenuhnya di Next.js** (cookie sesi). Proxy `/api/backend/[...path]` wajib menolak (`401`) permintaan tanpa sesi sebelum meneruskan ke backend.
-- Semua endpoint pesanan/analitik/AI di backend dianggap "admin"; endpoint form publik harus ada di Next.js, **bukan** meneruskan kunci ke browser.
-- `401` dari backend = kunci salah/hilang (konfigurasi), bukan "sesi habis"; jangan arahkan pengguna ke halaman login karenanya.
+Backend kini menyediakan login pengguna lewat Supabase Auth: `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout` (kontrak lengkap, contoh, dan tabel 401/403 di [API.md](API.md) bagian 1b). Dua lapis tetap berlaku:
+- `X-API-Key` (server Next.js ke backend) — wajib di semua endpoint, termasuk `/auth/*`.
+- `Authorization: Bearer <access_token>` milik akun **admin** — wajib di endpoint orders/analytics/predictions/ai/forecast **hanya bila server menyalakan `AUTH_REQUIRED=true`**. Sebelum itu, endpoint tersebut cukup `X-API-Key`, sehingga FE dapat bermigrasi bertahap.
 
-### Akun tes untuk login front-end
-Login ada di Next.js. Kredensial **tidak** disimpan di repo: email dan hash sandi dipasang sebagai environment variable server (tanpa prefix `NEXT_PUBLIC_`), dan diberikan lewat pesan privat.
+Penyimpanan token di FE: simpan `access_token`/`refresh_token` di **cookie `HttpOnly` + `Secure` + `SameSite=Lax` yang diset oleh Route Handler Next.js**, jangan `localStorage`. Proxy `/api/backend/*` membaca cookie itu dan meneruskannya sebagai header `Authorization`. Bila backend membalas `401` token kedaluwarsa, proxy memanggil `/auth/refresh` sekali, memperbarui cookie, lalu mengulang permintaan.
 
-- `TEST_USER_EMAIL` — email akun tes
-- `TEST_USER_PASSWORD_HASH` — format `scrypt$N$r$p$<salt base64>$<hash base64>`
-
+Ubah proxy di atas: tambahkan `v1/auth` pada `ALLOWED` dan teruskan header:
 ```ts
-import { scryptSync, timingSafeEqual } from "node:crypto";
-
-export function verifyPassword(input: string, stored: string) {
-  const [, N, r, p, salt, hash] = stored.split("$");
-  const calc = scryptSync(input, Buffer.from(salt, "base64"), 64, { N: +N, r: +r, p: +p });
-  const expected = Buffer.from(hash, "base64");
-  return calc.length === expected.length && timingSafeEqual(calc, expected);
-}
+const ALLOWED = /^(v1\/(auth|orders|analytics|predictions|ai)|forecast)(\/|$)/;
+// ...
+const token = req.cookies.get("kt_access")?.value;           // nama cookie bebas
+const headers = token ? { Authorization: `Bearer ${token}` } : {};
+const res = await backendFetch(`/api/${rest}${req.nextUrl.search}`, { method: req.method, body, headers });
+// export juga DELETE: export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };
 ```
-Setelah cocok, buat sesi seperti login yang ada. Hapus akun tes sebelum produksi dan ganti dengan akun pemilik, juga dengan hash.
+Endpoint publik (form submit, batch publik) berada di Next.js dan tidak memakai token ini. Akun tes sementara lewat env (`TEST_USER_*`) boleh dibuang setelah login memakai `/auth/login`.
 
 ### Status fitur AI
 `/api/v1/ai/*` membalas `503` selama `OPENROUTER_API_KEY` belum diisi di server backend (cek `ai_configured` di health dengan kunci). Ini kondisi konfigurasi, bukan bug; sembunyikan/nonaktifkan fitur AI di UI saat `ai_configured: false`.
