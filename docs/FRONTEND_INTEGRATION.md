@@ -2,7 +2,7 @@
 
 Memetakan model data dan alur front-end **KriyaTrack (Next.js 16, chiessewby)** ke kontrak backend ([API.md](API.md)).
 
-> **Kondisi front-end saat ini:** belum memanggil backend. Pesanan ada di `localStorage`, login memakai cookie tetap. Dokumen ini adalah panduan menyambungkannya.
+> **Status:** front-end sudah memanggil backend lewat proxy Next.js untuk health, daftar/detail/buat order, dan ubah status/pelunasan. Edit order, hapus order, dan login (`/api/v1/auth/*`) tersedia di backend dan siap disambungkan. Dokumen ini adalah panduan integrasinya.
 
 ## Keputusan yang sudah diambil
 
@@ -13,13 +13,13 @@ Memetakan model data dan alur front-end **KriyaTrack (Next.js 16, chiessewby)** 
 | Alamat pengiriman | Mengikuti front-end (diisi dari catatan, boleh kosong) | `shipping_address` opsional |
 | Status | Mengikuti front-end: 5 status termasuk `Selesai` | Backend mendukung `Selesai`; "aktif" = bukan `Selesai` |
 | Batch Open PO & form publik | **Tetap di Next.js, disimpan ke Supabase dari Next.js** | Tidak ada perubahan backend; lihat catatan di bagian 4 |
-| Login | **Mengikuti front-end** (cookie sesi di Next.js) | Backend tidak mengenal pengguna; dilindungi **API key server-ke-server** (bagian 1 & 4) |
+| Login | **Backend menyediakan login Supabase Auth** (`/api/v1/auth/*`); penyimpanan sesi (cookie) tetap di Next.js | Semula mengikuti front-end, lalu diubah atas permintaan FE. Lapis 1: `X-API-Key`; lapis 2 (opsional, `AUTH_REQUIRED=true`): Bearer token admin (bagian 4) |
 
 ---
 
 ## 1. Konfigurasi koneksi & perlindungan
 
-**Prinsip:** browser **tidak pernah** memanggil backend langsung. Browser memanggil Route Handler Next.js (`/api/backend/...`) yang memeriksa cookie sesi login, lalu meneruskan ke backend dengan kunci rahasia. Kunci hanya ada di server Next.js.
+**Prinsip:** browser **tidak pernah** memanggil backend langsung. Browser memanggil Route Handler Next.js (`/api/backend/...`) yang memeriksa cookie sesi login, lalu meneruskan ke backend dengan kunci rahasia (dan Bearer token pengguna bila `AUTH_REQUIRED=true`). Kunci hanya ada di server Next.js.
 
 ```
 Browser ──cookie sesi──▶ Next.js /api/backend/* ──X-API-Key──▶ Backend KriyaTrack
@@ -230,19 +230,26 @@ const headers = token ? { Authorization: `Bearer ${token}` } : {};
 const res = await backendFetch(`/api/${rest}${req.nextUrl.search}`, { method: req.method, body, headers });
 // export juga DELETE: export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };
 ```
-Endpoint publik (form submit, batch publik) berada di Next.js dan tidak memakai token ini. Akun tes sementara lewat env (`TEST_USER_*`) boleh dibuang setelah login memakai `/auth/login`.
+Endpoint publik (form submit, batch publik) berada di Next.js dan tidak memakai token ini. Variabel `TEST_USER_EMAIL`/`TEST_USER_PASSWORD_HASH` (login sementara di FE) tidak lagi diperlukan setelah login memakai `/auth/login`.
+
+**Akun untuk tes login:** dibuat di Supabase Auth dengan `node scripts/create-user.mjs <email> [password] [--role=admin|user]` (dijalankan pemilik backend; kredensial diberikan lewat pesan privat, tidak ditulis di repo). Sebelum produksi, hapus akun tes dan buat akun pemilik dengan peran `admin`.
+
+**Catatan refresh:** setiap `/auth/refresh` menerbitkan refresh token baru; simpan yang baru. Supabase masih menerima token lama dalam jeda singkat (reuse interval, bawaan 10 detik), jadi dua tab yang me-refresh bersamaan tidak saling memutus sesi.
+
+**Alur 401 di proxy:** `401` token kedaluwarsa → panggil `/auth/refresh` sekali → ulangi permintaan; bila refresh juga `401` → hapus cookie dan arahkan ke login. `401` "API key tidak valid" adalah masalah konfigurasi, bukan sesi.
 
 ### Status fitur AI
 `/api/v1/ai/*` membalas `503` selama `OPENROUTER_API_KEY` belum diisi di server backend (cek `ai_configured` di health dengan kunci). Ini kondisi konfigurasi, bukan bug; sembunyikan/nonaktifkan fitur AI di UI saat `ai_configured: false`.
 
-### Perlindungan backend (login mengikuti front-end)
-Cookie sesi front-end hanya dapat diverifikasi oleh Next.js, bukan backend. Karena itu keamanan dibagi dua:
+### Perlindungan backend
+Keamanan berlapis:
 - **Next.js** memastikan hanya pengguna yang sudah login yang bisa lewat proxy `/api/backend/*`.
-- **Backend** hanya melayani pemegang `API_KEY` (server Next.js), sehingga memanggil URL backend langsung tanpa kunci selalu `401`.
+- **Backend (lapis 1)** hanya melayani pemegang `API_KEY` (server Next.js), sehingga memanggil URL backend langsung tanpa kunci selalu `401`.
+- **Backend (lapis 2, opsional)** dengan `AUTH_REQUIRED=true` juga memverifikasi Bearer token Supabase dan peran `admin` (`401`/`403`).
 
 Keterbatasan yang perlu diketahui:
-- Semua pengguna yang login berbagi satu kunci; backend tidak membedakan pengguna (sesuai model satu pemilik UMKM).
-- Cookie sesi front-end bernilai tetap dan dapat ditebak (`kriyatrack_session = <email pemilik>`; lihat `session.ts`) — siapa pun yang tahu nilainya bisa lolos proxy. Ini kelemahan login front-end, bukan backend. Perbaiki dengan token acak bertanda tangan (mis. JWT/`iron-session`) sebelum produksi.
+- Selama `AUTH_REQUIRED=false`, semua pengguna yang login berbagi satu kunci dan backend tidak membedakan pengguna. Nyalakan `AUTH_REQUIRED=true` (di Railway) hanya **setelah** FE mengirim Bearer token, kalau tidak semua endpoint data membalas `401`.
+- Cookie sesi lama front-end bernilai tetap dan dapat ditebak (`kriyatrack_session = <email pemilik>`; lihat `session.ts`). Ganti dengan token dari `/auth/login` (disimpan di cookie HttpOnly) sebelum produksi.
 - Kredensial demo di README front-end (`chiessewby2026`) tidak boleh dipakai di produksi.
 - Jangan pernah memberi prefix `NEXT_PUBLIC_` pada `BACKEND_API_KEY`, dan rotasi kunci bila pernah bocor (ganti di Vercel dan backend, lalu redeploy).
 

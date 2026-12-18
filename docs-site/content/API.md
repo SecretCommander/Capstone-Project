@@ -49,14 +49,14 @@ Semua endpoint `/api/v1/auth/*` tetap wajib `X-API-Key` (dipanggil dari server N
 ```
 | Kode | Penyebab | Body |
 |---|---|---|
-| `400` | email/password kosong atau format salah | `message`, `errors[]`, `fields{email,password}` |
+| `400` | email/password kosong atau format salah (domain apa pun diterima, mis. `@kriyatrack.test`) | `message`, `errors[]`, `fields{email,password}` |
 | `401` | email tidak dikenal **atau** password salah (sengaja tidak dibedakan) | `{"status":"fail","message":"Email atau password salah"}` |
 | `429` | terlalu banyak percobaan | `Retry-After` |
 | `502` | layanan Supabase Auth gagal | `{"status":"error",...}` |
 | `503` | Supabase belum dikonfigurasi | `{"status":"error",...}` |
 
 #### `POST /api/v1/auth/refresh`
-Request `{ "refresh_token": "v1.abc..." }` → `200` dengan `data` sama seperti login (**refresh token ikut berganti; simpan yang baru**). `401` bila refresh token tidak valid/kedaluwarsa → arahkan ke login. `400` bila kosong.
+Request `{ "refresh_token": "v1.abc..." }` → `200` dengan `data` sama seperti login (**refresh token ikut berganti; simpan yang baru**; token lama masih diterima dalam jeda singkat, bawaan 10 detik, agar refresh bersamaan tidak memutus sesi). `401` bila refresh token tidak valid/kedaluwarsa → arahkan ke login. `400` bila kosong.
 
 #### `GET /api/v1/auth/me`
 Header `Authorization: Bearer <access_token>` → `200 { "status":"success", "data": { "id", "email", "role" } }`. `401` token tidak ada/tidak valid/kedaluwarsa.

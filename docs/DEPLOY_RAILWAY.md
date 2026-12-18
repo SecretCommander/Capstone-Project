@@ -55,7 +55,10 @@ Buka layanan → tab **Variables** → tambahkan:
 | `API_KEY` | kunci dari Langkah 1 | **Ya** — tanpa ini server menolak start di produksi |
 | `SUPABASE_URL` | `https://xxxx.supabase.co` | Ya |
 | `SUPABASE_SERVICE_ROLE_KEY` | service role key (Supabase → Project Settings → API) | Ya |
-| `AUTH_REQUIRED` | `false` | Ya (login ada di front-end, bukan token Supabase) |
+| `AUTH_REQUIRED` | `false` | Ya. Nyalakan `true` hanya setelah FE mengirim Bearer token (lihat "Login pengguna" di bawah) |
+| `ADMIN_EMAILS` / `OWNER_EMAIL` | email, pisahkan koma | Opsional (email yang otomatis berperan admin) |
+| `SUPABASE_ANON_KEY` | anon key Supabase | Opsional (login memakai service-role key bila kosong) |
+| `AUTH_RATE_LIMIT_PER_MIN` | mis. `10` | Opsional (batas login/refresh per IP) |
 | `OPENROUTER_API_KEY` | kunci OpenRouter | Untuk fitur AI |
 | `OPENROUTER_MODEL` | mis. `meta/muse-ember-1.1:free` | Opsional |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Opsional |
@@ -106,6 +109,18 @@ Lalu **redeploy** front-end (variabel baru hanya terbaca setelah deploy ulang). 
 
 ---
 
+## Login pengguna (Supabase Auth)
+
+Endpoint `/api/v1/auth/*` memakai Supabase Auth dan butuh `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` terisi.
+
+1. **Buat akun** dari komputer Anda (membaca `.env` lokal, menulis ke Supabase):
+   ```bash
+   node scripts/create-user.mjs pemilik@contoh.com --role=admin   # tanpa password -> dibuatkan acak & dicetak sekali
+   ```
+2. **Uji** (ganti nilai): `POST {URL}/api/v1/auth/login` dengan header `X-API-Key` dan body `{"email":"...","password":"..."}` → `200` berisi `access_token`.
+3. **Nyalakan proteksi token** (opsional, setelah FE siap): set `AUTH_REQUIRED=true` di Variables → semua endpoint data wajib Bearer token admin selain `X-API-Key`. Untuk membatalkan, set kembali `false`.
+4. Akun tes dihapus lewat Supabase → Authentication → Users.
+
 ## Pemecahan masalah
 
 | Gejala | Penyebab umum | Solusi |
@@ -116,6 +131,9 @@ Lalu **redeploy** front-end (variabel baru hanya terbaca setelah deploy ulang). 
 | Log: `Node.js detected but native WebSocket not found`, `/orders` 500, health `supabase_client_ok: false` | Railway memakai Node 20 atau lebih lama | Pastikan `engines.node` = `>=22` dan `.node-version` = `22` ada di repo; atau set variabel `RAILPACK_NODE_VERSION=22` / `NIXPACKS_NODE_VERSION=22`, lalu redeploy |
 | Healthcheck gagal / layanan restart terus | Error saat start | Lihat tab **Deployments → Logs** untuk pesan error di atas |
 | `health` menunjukkan `"storage":"memory"` | `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` kosong atau salah ketik | Periksa Variables; data tidak tersimpan permanen dalam mode ini |
+| `401` `Token tidak valid...`/`Token autentikasi tidak ditemukan` setelah `AUTH_REQUIRED=true` | FE belum mengirim `Authorization: Bearer` | Perbaiki proxy FE atau set `AUTH_REQUIRED=false` sementara |
+| `403` `Akun ini tidak memiliki akses admin` | Akun berperan `user` | Buat akun dengan `--role=admin` atau isi `ADMIN_EMAILS` |
+| `503` di `/auth/login` | Supabase belum dikonfigurasi | Isi `SUPABASE_URL`/`SUPABASE_SERVICE_ROLE_KEY` |
 | `401` dari front-end padahal login | Kunci di Vercel ≠ kunci di Railway, atau belum redeploy | Samakan nilainya persis, redeploy Vercel |
 | `/api/v1/ai/*` membalas `503` | `OPENROUTER_API_KEY` belum diisi | Isi lalu redeploy/restart |
 | `/api/v1/ai/*` membalas `502` | Kuota/akses model OpenRouter bermasalah | Detail ada di log server (tidak dikirim ke klien) |

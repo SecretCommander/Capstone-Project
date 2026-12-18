@@ -26,13 +26,16 @@ npm run dev              # http://localhost:3000
 ```
 Cek: `GET /api/v1/health` → `storage: "supabase"`.
 
+Buat akun login (Supabase Auth): `node scripts/create-user.mjs <email> [password] [--role=admin|user]`.
+
 ## Variabel lingkungan penting
 | Var | Fungsi |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Data persisten (kosong = mode memory/demo) |
 | `FRONTEND_URL` | Origin front-end yang diizinkan CORS (pisahkan koma) |
 | `API_KEY` | Kunci server-ke-server (header `X-API-Key`), min 24 karakter. **Wajib di produksi** — tanpa ini (dan tanpa `AUTH_REQUIRED`) server menolak start |
-| `AUTH_REQUIRED` | `true` = wajib Bearer token Supabase (alternatif/tambahan) |
+| `AUTH_REQUIRED` | `true` = endpoint data wajib Bearer token Supabase milik **admin** (login: `/api/v1/auth/login`) |
+| `SUPABASE_ANON_KEY`, `AUTH_RATE_LIMIT_PER_MIN` | Opsional: kunci anon untuk login; batas login/refresh per IP (default 10) |
 | `RATE_LIMIT_PER_MIN`, `AI_RATE_LIMIT_PER_MIN` | Batas permintaan umum / endpoint AI per IP (default 120 / 20) |
-| `OWNER_EMAIL` | Batasi akses ke satu akun pemilik |
+| `OWNER_EMAIL`, `ADMIN_EMAILS` | Email yang otomatis berperan admin (peran juga bisa lewat `app_metadata.role=admin`) |
 | `OPENROUTER_API_KEY` | Mengaktifkan fitur LLM |
