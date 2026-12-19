@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'docs');
 const dst = path.join(here, 'content');
-const files = ['API.md', 'FRONTEND_INTEGRATION.md', 'DEPLOY_RAILWAY.md'];
+const files = ['API.md', 'FRONTEND_INTEGRATION.md', 'ADAPTASI_BATCH_FORM.md', 'DEPLOY_RAILWAY.md'];
 
 fs.mkdirSync(dst, { recursive: true });
 let copied = 0;

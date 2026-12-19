@@ -230,6 +230,8 @@ else if (r.status === 409 && confirm("Pesanan Selesai. Hapus permanen?")) {
 
 **Batch kini dikelola backend** (kontrak lengkap di [API.md](API.md) bagian 3b). Ini mengubah keputusan awal ("batch di Next.js") karena `.data/batches.json` tidak persisten di Vercel serverless. Pesanan tetap lewat `/api/v1/orders`.
 
+**Panduan lengkap dengan kode siap tempel (proxy batch, route submit, anti-spam, daftar periksa): [ADAPTASI_BATCH_FORM.md](ADAPTASI_BATCH_FORM.md).**
+
 **Yang dilakukan FE**
 1. Ubah route internal menjadi **proxy** ke backend (`backendFetch`), lalu hapus `.data/batches.json`:
 
